@@ -87,6 +87,52 @@ class RepositoryTest < ActiveSupport::TestCase
     end
   end
 
+  context 'sbom method' do
+    should 'split maven group and artifact into namespace and name' do
+      repository = create(:repository)
+      manifest = create(:manifest, :maven, repository: repository)
+      create(:dependency, repository: repository, manifest: manifest,
+             ecosystem: 'maven', package_name: 'org.hamcrest:hamcrest', requirements: '2.2')
+
+      component = repository.sbom[:components].find { |c| c[:name] == 'org.hamcrest:hamcrest' }
+
+      assert_equal 'pkg:maven/org.hamcrest/hamcrest', component[:purl]
+    end
+
+    should 'percent-encode the npm scope and omit the version range for manifest dependencies' do
+      repository = create(:repository)
+      manifest = create(:manifest, :npm, repository: repository)
+      create(:dependency, repository: repository, manifest: manifest,
+             ecosystem: 'npm', package_name: '@babel/core', requirements: '^7.19.6')
+
+      component = repository.sbom[:components].find { |c| c[:name] == '@babel/core' }
+
+      assert_equal 'pkg:npm/%40babel/core', component[:purl]
+      assert_nil component[:version]
+      assert_not_includes component.keys, :version
+    end
+
+    should 'include the exact version in the version field and purl for lockfile dependencies' do
+      repository = create(:repository)
+      manifest = create(:manifest, :npm_lockfile, repository: repository)
+      create(:dependency, repository: repository, manifest: manifest,
+             ecosystem: 'npm', package_name: '@babel/core', requirements: '7.19.6')
+      create(:dependency, repository: repository, manifest: manifest,
+             ecosystem: 'maven', package_name: 'org.hamcrest:hamcrest', requirements: '2.2')
+      create(:dependency, repository: repository, manifest: manifest,
+             ecosystem: 'go', package_name: 'github.com/gorilla/mux', requirements: 'v1.8.0')
+
+      components = repository.sbom[:components].index_by { |c| c[:name] }
+
+      assert_equal '7.19.6', components['@babel/core'][:version]
+      assert_equal 'pkg:npm/%40babel/core@7.19.6', components['@babel/core'][:purl]
+      assert_equal '2.2', components['org.hamcrest:hamcrest'][:version]
+      assert_equal 'pkg:maven/org.hamcrest/hamcrest@2.2', components['org.hamcrest:hamcrest'][:purl]
+      assert_equal 'v1.8.0', components['github.com/gorilla/mux'][:version]
+      assert_equal 'pkg:golang/github.com/gorilla/mux@v1.8.0', components['github.com/gorilla/mux'][:purl]
+    end
+  end
+
   context 'scorecard' do
     should 'return true for has_scorecard? when scorecard exists' do
       repository = create(:repository)
