@@ -753,7 +753,7 @@ class Repository < ApplicationRecord
     when "maven"
       namespace, name = package_name.split(":", 2)
       name.nil? ? [nil, namespace] : [namespace, name]
-    when "npm", "composer", "golang", "githubactions", "swift"
+    when "npm", "composer", "golang", "githubactions", "swift", "elm"
       namespace, separator, name = package_name.rpartition("/")
       separator.empty? ? [nil, package_name] : [namespace, name]
     else

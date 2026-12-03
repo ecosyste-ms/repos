@@ -131,6 +131,17 @@ class RepositoryTest < ActiveSupport::TestCase
       assert_equal 'v1.8.0', components['github.com/gorilla/mux'][:version]
       assert_equal 'pkg:golang/github.com/gorilla/mux@v1.8.0', components['github.com/gorilla/mux'][:purl]
     end
+
+    should 'split the elm namespace from the package name in the purl' do
+      repository = create(:repository)
+      manifest = create(:manifest, repository: repository)
+      create(:dependency, repository: repository, manifest: manifest,
+             ecosystem: 'elm', package_name: 'elm/core', requirements: '1.0.0')
+
+      component = repository.sbom[:components].find { |c| c[:name] == 'elm/core' }
+
+      assert_equal 'pkg:elm/elm/core', component[:purl]
+    end
   end
 
   context 'scorecard' do
