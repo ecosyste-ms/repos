@@ -738,6 +738,29 @@ class Repository < ApplicationRecord
     end
   end
 
+  def dependency_purl(dep, version: nil)
+    namespace, name = split_purl_name(dep.ecosystem, dep.package_name)
+    PackageURL.new(
+      type: convert_purl_type(dep.ecosystem),
+      namespace: namespace,
+      name: name,
+      version: version
+    ).to_s
+  end
+
+  def split_purl_name(ecosystem, package_name)
+    case convert_purl_type(ecosystem)
+    when "maven"
+      namespace, name = package_name.split(":", 2)
+      name.nil? ? [nil, namespace] : [namespace, name]
+    when "npm", "composer", "golang", "githubactions", "swift", "elm"
+      namespace, separator, name = package_name.rpartition("/")
+      separator.empty? ? [nil, package_name] : [namespace, name]
+    else
+      [nil, package_name]
+    end
+  end
+
   def sbom
     {
       bomFormat: "CycloneDX",
@@ -759,11 +782,14 @@ class Repository < ApplicationRecord
       },
       components: manifests.includes(:dependencies).flat_map do |manifest|
         manifest.dependencies.map do |dep|
+          # Only lockfiles pin an exact version; other manifests carry a
+          # requirement range, which must not be reported as a version.
+          version = manifest.lockfile? ? dep.requirements : nil
           {
             type: "library",
             name: dep.package_name,
-            version: dep.requirements,
-            purl: "pkg:#{convert_purl_type(dep.ecosystem)}/#{dep.package_name}",
+            version: version,
+            purl: dependency_purl(dep, version: version),
             properties: [
               {
                 name: "filePath",
