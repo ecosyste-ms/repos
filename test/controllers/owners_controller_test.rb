@@ -95,7 +95,7 @@ class OwnersControllerTest < ActionDispatch::IntegrationTest
     get link['href'], headers: { 'If-None-Match' => first_etag }
     assert_response :not_modified
 
-    @host.repositories.create!(full_name: 'ecosyste-ms/packages', owner: 'ecosyste-ms', created_at: Time.now, updated_at: Time.now)
+    added = @host.repositories.create!(full_name: 'ecosyste-ms/packages', owner: 'ecosyste-ms', created_at: Time.now, updated_at: Time.now)
     get link['href'], headers: { 'If-None-Match' => first_etag }
 
     assert_response :success
@@ -103,5 +103,9 @@ class OwnersControllerTest < ActionDispatch::IntegrationTest
 
     get link['href'], headers: { 'If-None-Match' => response.headers['ETag'] }
     assert_response :not_modified
+
+    added.destroy!
+    get link['href'], headers: { 'If-Modified-Since' => Time.now.httpdate }
+    assert_response :success
   end
 end

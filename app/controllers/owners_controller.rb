@@ -32,8 +32,7 @@ class OwnersController < ApplicationController
     @feed_title = "#{@owner} repositories on #{@host}"
     if request.format.atom?
       feed_records = [@owner_record, *@repositories].compact
-      last_modified = feed_records.filter_map(&:updated_at).max
-      return unless stale?(etag: feed_records, last_modified: last_modified, public: true)
+      return unless stale?(etag: feed_records, public: true)
       render "repositories/feed"
     end
   end
