@@ -91,6 +91,16 @@ class OwnersControllerTest < ActionDispatch::IntegrationTest
     assert_equal [@repository.full_name], entries.map { |entry| entry.at_xpath('a:title', namespaces).text }
     assert_equal [@repository.description], entries.map { |entry| entry.at_xpath('a:summary', namespaces).text }
 
+    first_etag = response.headers['ETag']
+    get link['href'], headers: { 'If-None-Match' => first_etag }
+    assert_response :not_modified
+
+    @host.repositories.create!(full_name: 'ecosyste-ms/packages', owner: 'ecosyste-ms', created_at: Time.now, updated_at: Time.now)
+    get link['href'], headers: { 'If-None-Match' => first_etag }
+
+    assert_response :success
+    assert_not_equal first_etag, response.headers['ETag']
+
     get link['href'], headers: { 'If-None-Match' => response.headers['ETag'] }
     assert_response :not_modified
   end
