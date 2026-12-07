@@ -1,5 +1,6 @@
 <% @meta_title = "#{@owner} | #{@host} owners" %>
 <% @meta_description = "Repositories of #{@owner} on #{@host}" %>
+<% content_for :head, auto_discovery_link_tag(:atom, feed_listing_url(format: :atom), title: @feed_title) %>
 
 <div class="container-sm">
   <nav aria-label="breadcrumb">

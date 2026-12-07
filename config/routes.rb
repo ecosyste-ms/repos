@@ -73,7 +73,8 @@ Rails.application.routes.draw do
   get 'usage/:ecosystem', to: 'usage#ecosystem', as: :ecosystem_usage
   get 'usage/:ecosystem/:name', to: 'usage#show', as: :usage, constraints: { name: /.*/ }, defaults: { format: :html }
 
-  resources :hosts, constraints: { id: /.*/ }, only: [:index, :show], :defaults => {:format => :html} do
+  # Dotted host/owner names must not swallow the optional `.atom` format.
+  resources :hosts, constraints: { id: /.+(?<!\.atom)/ }, only: [:index, :show], :defaults => {:format => :html} do
     resources :repositories, constraints: { id: /.*/ }, only: [:index, :show] do
       member do
         get :funding

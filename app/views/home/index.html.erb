@@ -1,3 +1,5 @@
+<% content_for :head, auto_discovery_link_tag(:atom, feed_listing_url(format: :atom), title: @feed_title) %>
+
 <div class="container-sm">
   <div class="row mb-4">
     <div class="col-md-2 col-6 mb-3">

@@ -21,7 +21,9 @@ class HostsController < ApplicationController
     end
 
     @pagy, @repositories = pagy_countless(scope)
+    @feed_title = "#{@host} repositories"
     expires_in 1.day, public: true
+    render "repositories/feed" if request.format.atom?
   end
 
   def kind

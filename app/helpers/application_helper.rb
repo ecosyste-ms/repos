@@ -2,6 +2,10 @@ module ApplicationHelper
   include Pagy::Frontend
   include SanitizeUrl
 
+  def feed_listing_url(format: nil)
+    url_for(request.path_parameters.merge(format: format, only_path: false, params: request.query_parameters.except('format', 'page', 'per_page')))
+  end
+
   def sort_by_semver_range(hash, limit)
     hash.sort_by{|_k,v| -v}
                .first(limit)
