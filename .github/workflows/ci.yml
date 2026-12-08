@@ -46,6 +46,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Check Redis exports in the container
+        run: |
+          mkdir -p data
+          touch redis.json github_tokens.json data/redis.json data/github_tokens.json
+          docker build -t repos-export-test .
+          docker run --rm -i --network host -e RAILS_ENV=production -e SECRET_KEY_BASE_DUMMY=1 \
+            -e REDIS_URL=redis://localhost:6379/1 \
+            -e DATABASE_URL=postgresql://repos:postgres@localhost/repos_container_test \
+            repos-export-test sh -eu <<'SH'
+          test "$(id -u)" -ne 0
+          test ! -e redis.json
+          test ! -e github_tokens.json
+          bundle exec rake db:create db:schema:load
+          bundle exec rake redis:export > /dev/null
+          ruby -rjson -e 'abort unless JSON.parse(File.read("redis.json")).key?("last_timeline_id")'
+          ruby -rjson -e 'abort unless JSON.parse(File.read("github_tokens.json")) == []'
+          SH
       - name: Install dependent libraries
         run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libpq-dev
       - name: Set up Node
