@@ -43,5 +43,14 @@ RUN bundle exec bootsnap precompile --gemfile app/ lib/
 # This is done to include assets in production images on Dockerhub.
 RUN RAILS_ENV=production bundle exec rake assets:precompile
 
+RUN adduser -D app \
+ && chmod -R a+rX "$(bundle show gitlab-faraday)/lib" \
+ && mkdir -p tmp/pids log data public/sitemap \
+ && chown -R app tmp log db/schema.rb data public/sitemap openapi/api/v1/openapi.yaml \
+ && ln -s data/redis.json redis.json \
+ && ln -s data/github_tokens.json github_tokens.json \
+ && ln -s "$APP_ROOT/log/github_synchro_error.log" /var/log/github_synchro_error.log
+USER app
+
 # Startup
 CMD ["bin/docker-start"]
