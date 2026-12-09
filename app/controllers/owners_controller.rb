@@ -18,7 +18,7 @@ class OwnersController < ApplicationController
     @owner = params[:id]
     @owner_record = @host.owners.find_by('lower(login) = ?', @owner.downcase)
     raise ActiveRecord::RecordNotFound if @owner_record&.hidden?
-    fresh_when(@owner_record, public: true)
+    fresh_when(@owner_record, public: true) unless request.format.atom?
     scope = @host.repositories.owner(@owner).includes(:host)
 
     if params[:sort].present? || params[:order].present?
@@ -29,6 +29,12 @@ class OwnersController < ApplicationController
 
     @pagy, @repositories = pagy_countless(scope)
     raise ActiveRecord::RecordNotFound if @repositories.length.zero?
+    @feed_title = "#{@owner} repositories on #{@host}"
+    if request.format.atom?
+      feed_records = [@owner_record, *@repositories].compact
+      return unless stale?(etag: feed_records, public: true)
+      render "repositories/feed"
+    end
   end
 
   def subgroup

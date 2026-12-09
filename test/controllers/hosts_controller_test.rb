@@ -191,4 +191,27 @@ class HostsControllerTest < ActionDispatch::IntegrationTest
     get host_path(id: @host.name), params: { page: 9999 }
     assert_response :bad_request
   end
+
+  test 'links and renders an atom feed of host repositories without pagination params' do
+    @repo.update!(description: 'A test repository')
+
+    get host_path(id: @host.name), params: { page: 1, per_page: 10 }
+
+    assert_response :success
+    link = css_select('head link[rel="alternate"][type="application/atom+xml"]').sole
+    assert_not_includes link['href'], 'page='
+    assert_not_includes link['href'], 'per_page='
+
+    get link['href']
+
+    assert_response :success
+    assert_equal 'application/atom+xml', response.media_type
+    feed = Nokogiri::XML(response.body) { |config| config.strict }
+    namespaces = { 'a' => 'http://www.w3.org/2005/Atom' }
+    entries = feed.xpath('/a:feed/a:entry', namespaces)
+
+    assert_equal ['GitHub repositories'], feed.xpath('/a:feed/a:title', namespaces).map(&:text)
+    assert_equal [@repo.full_name], entries.map { |entry| entry.at_xpath('a:title', namespaces).text }
+    assert_equal [@repo.description], entries.map { |entry| entry.at_xpath('a:summary', namespaces).text }
+  end
 end
