@@ -99,7 +99,9 @@ class RepositoriesControllerTest < ActionDispatch::IntegrationTest
     get releases_host_repository_path(host_id: @host.name, id: @repository.full_name)
     assert_response :success
     assert_match '<strong>bold</strong>', response.body
-    assert_match '<h3 id="new-features">New Features', response.body
+    assert_select '.release-body h3#new-features', text: 'New Features' do
+      assert_select 'a[href="#new-features"]'
+    end
     assert_match '<ul>', response.body
   end
 

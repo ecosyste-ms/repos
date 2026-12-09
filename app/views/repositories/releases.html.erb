@@ -41,7 +41,7 @@
                     </p>
                     <% if release.body.present? %>
                       <div class="mb-1 text-muted release-body">
-                        <%= Commonmarker.to_html(release.body, options: { parse: { smart: true }, render: { unsafe: false } }).html_safe %>
+                        <%= Commonmarker.to_html(release.body, options: { parse: { smart: true }, render: { unsafe: false }, extension: { header_ids: "" } }).html_safe %>
                       </div>
                     <% end %>
                   </div>
