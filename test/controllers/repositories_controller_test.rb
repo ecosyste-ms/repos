@@ -93,16 +93,45 @@ class RepositoriesControllerTest < ActionDispatch::IntegrationTest
   end
 
   test 'releases with Markdown body content are rendered properly' do
-    markdown_body = "### New Features\n\n- Added **bold** text support\n- Fixed line breaks\n\nThanks to all contributors!"
+    markdown_body = <<~MARKDOWN
+      ### Package status
+
+      | Package | Guide |
+      | --- | --- |
+      | ~~old-name~~ | https://example.org/guide |
+
+      - [x] **Published**
+
+      First line
+      second line
+
+      Shipped :tada:
+
+      <script>alert(1)</script>
+
+      ```ruby
+      puts "ready"
+      ```
+    MARKDOWN
     create(:release, repository: @repository, tag_name: 'v1.0.0', body: markdown_body, published_at: Time.now)
 
     get releases_host_repository_path(host_id: @host.name, id: @repository.full_name)
     assert_response :success
-    assert_match '<strong>bold</strong>', response.body
-    assert_select '.release-body h3#new-features', text: 'New Features' do
-      assert_select 'a[href="#new-features"]'
+    assert_select '.release-body' do
+      assert_select 'h3#package-status', text: 'Package status' do
+        assert_select 'a[href="#package-status"]'
+      end
+      assert_select 'ul li strong', text: 'Published'
+      assert_select 'table td del', text: 'old-name'
+      assert_select 'table td a[href="https://example.org/guide"]', text: 'https://example.org/guide'
+      assert_select 'li input[type="checkbox"][checked]'
+      assert_select 'p', text: /First line/ do
+        assert_select 'br'
+      end
+      assert_select 'pre[lang="ruby"] code span'
+      assert_select 'p', text: "Shipped \u{1F389}"
+      assert_select 'script', count: 0
     end
-    assert_match '<ul>', response.body
   end
 
   test 'get releases with prefix filter' do
