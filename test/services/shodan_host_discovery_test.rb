@@ -1,4 +1,5 @@
 require "test_helper"
+require "resolv"
 
 class ShodanHostDiscoveryTest < ActiveSupport::TestCase
   SEARCH_URL = "https://api.shodan.io/shodan/host/search"

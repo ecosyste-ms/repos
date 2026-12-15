@@ -1,5 +1,6 @@
 require "test_helper"
 require "rake"
+require "resolv"
 
 class HostsRakeTest < ActiveSupport::TestCase
   setup do
