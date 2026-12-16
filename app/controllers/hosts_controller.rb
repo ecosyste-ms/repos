@@ -1,4 +1,6 @@
 class HostsController < ApplicationController
+  include TopicListing
+
   before_action :find_host_by_id, only: [:show, :topics]
 
   def index
@@ -37,9 +39,6 @@ class HostsController < ApplicationController
   end
 
   def topic
-    # TODO(DB_PERF): hosts#topic disabled 2026-01-10
-    # topics @> ARRAY query on 297M rows is slow even with GIN index
-    # Needs: composite index, materialized view, or pre-computed topic pages
-    render plain: "Topic pages have been removed", status: :gone
+    show_html_topic(params[:topic], host: true)
   end
 end
