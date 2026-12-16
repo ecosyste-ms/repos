@@ -1,0 +1,132 @@
+require "test_helper"
+
+class ClickhouseDependentRepositoriesTest < ActiveSupport::TestCase
+  setup do
+    skip "set CLICKHOUSE_TEST_URL to run the integration test" unless ENV["CLICKHOUSE_TEST_URL"]
+    url = ENV.fetch("CLICKHOUSE_TEST_URL")
+    WebMock.disable_net_connect!(allow: url)
+    @admin = Faraday.new(url: url) { |http| http.response :raise_error }
+    @session = SecureRandom.hex(8)
+    @mirror, @scratch, @serving = %w[mirror scratch serving].map { |name| "#{name}_#{@session}" }
+    [@mirror, @scratch, @serving].each { |database| execute("CREATE DATABASE #{database}") }
+    @client = ClickhouseClient.new(url: url, database: @serving, user: "default", password: "")
+    execute("USE #{@mirror}")
+    execute(<<~SQL)
+      CREATE TABLE repositories (
+        id Int64, host_id Nullable(Int32) DEFAULT 1, full_name Nullable(String),
+        private Nullable(Bool) DEFAULT false, status Nullable(String),
+        updated_at DateTime64(6), created_at DateTime64(6), last_synced_at Nullable(DateTime64(6)),
+        stargazers_count Nullable(Int32), forks_count Nullable(Int32), open_issues_count Nullable(Int32),
+        subscribers_count Nullable(Int32), size Nullable(Int32), pushed_at Nullable(DateTime64(6)),
+        language Nullable(String), tags_count Nullable(Int32), fork Nullable(Bool), archived Nullable(Bool),
+        _peerdb_is_deleted UInt8, _peerdb_version UInt64
+      ) ENGINE = ReplacingMergeTree(_peerdb_version) ORDER BY id;
+      CREATE TABLE manifests (
+        id Int64, repository_id Nullable(Int32), tag_id Nullable(Int32),
+        _peerdb_is_deleted UInt8, _peerdb_version UInt64
+      ) ENGINE = ReplacingMergeTree(_peerdb_version) ORDER BY id;
+      CREATE TABLE dependencies (
+        id Int64, manifest_id Nullable(Int32), repository_id Nullable(Int32), ecosystem Nullable(String),
+        package_name Nullable(String), direct Nullable(Bool), _peerdb_is_deleted UInt8, _peerdb_version UInt64
+      ) ENGINE = ReplacingMergeTree(_peerdb_version) ORDER BY id
+    SQL
+    execute(<<~SQL)
+      INSERT INTO repositories (id, full_name, stargazers_count, fork, archived, private, status) VALUES
+      (1, 'org/z', NULL, false, false, false, NULL), (2, 'org/a', 10, true, false, false, NULL),
+      (3, 'org/a', 0, false, true, false, NULL), (4, 'org/private', 5, false, false, true, NULL),
+      (5, 'org/gone', 15, false, false, false, 'Removed')
+    SQL
+    execute(<<~SQL)
+      INSERT INTO manifests (id, repository_id, tag_id) VALUES
+      (11, 1, NULL), (12, 1, NULL), (13, 2, NULL), (14, 3, NULL), (15, 3, 77),
+      (16, 4, NULL), (17, 5, NULL), (18, 999, NULL), (19, NULL, 1)
+    SQL
+    execute(<<~SQL)
+      INSERT INTO dependencies (id, manifest_id, repository_id, ecosystem, package_name, direct) VALUES
+      (25000000001, 11, 1, 'PyPI', 'torch', true), (2, 12, 1, 'pypi', 'torch', false),
+      (3, 13, 77, 'pypi', 'torch', false), (4, 14, NULL, 'pypi', 'torch', true),
+      (5, 15, 3, 'pypi', 'tag-only', false), (6, 16, 4, 'pypi', 'torch', false),
+      (7, 17, 5, 'pypi', 'torch', false), (8, 18, 999, 'pypi', 'torch', false),
+      (9, 19, 1, 'pypi', 'tag-only', false), (10, 99, 1, 'pypi', 'orphan', true),
+      (11, 13, 2, 'pypi', 'Torch', true), (12, 11, 1, 'npm', 'torch', false)
+    SQL
+  end
+
+  teardown do
+    if @admin
+      [@mirror, @scratch, @serving].each { |database| @admin.post("", "DROP DATABASE IF EXISTS #{database} SYNC") }
+    end
+  ensure
+    WebMock.disable_net_connect!
+  end
+
+  def execute(statements)
+    statements.split(";").each do |sql|
+      next if sql.blank?
+
+      @admin.post do |request|
+        request.params.update(session_id: @session, param_scratch: @scratch, param_serving: @serving)
+        request.body = sql
+      end
+    end
+  end
+
+  def rebuild
+    execute("USE #{@mirror}")
+    execute(Rails.root.join("lib/clickhouse/rebuild_dependents.sql").read)
+  end
+
+  def dependents(name = "torch", **filters)
+    ClickhouseDependentRepositories.new("PyPI", name, client: @client, **filters)
+  end
+
+  test "one repository per package across live manifests, scoped to ecosystem and exact name" do
+    rebuild
+    assert_equal 3, dependents.count
+    assert_equal [1, 2, 3], dependents.ids
+    assert_equal [2], dependents("Torch").ids
+    assert_equal 0, dependents("tag-only").count
+    assert_empty dependents("orphan").ids
+    assert_empty dependents("' OR 1=1").ids
+    assert_equal [2, 3, 1], dependents.ids(sort: "full_name")
+    assert_equal [3, 2, 1], dependents.ids(sort: "stargazers_count")
+    assert_equal [2, 3, 1], dependents.ids(sort: "full_name,stargazers_count", order: "asc,desc")
+    assert_equal [3], dependents.ids(sort: "full_name", page: 2, per_page: 1)
+    assert_empty dependents.ids(page: 4, per_page: 1)
+    assert_equal [2, 3], dependents(after_id: 1).ids
+    assert_equal [1], dependents(fork: false, archived: false).ids
+    assert_equal 1, dependents(starred: true).count
+    assert_equal 3, dependents(starred: false).count
+    assert_equal [2], dependents(min_stars: 10).ids
+    assert_raises(ArgumentError) { dependents.ids(sort: "id; SELECT 1") }
+    assert_raises(ArgumentError) { dependents.ids(order: "asc; SELECT 1") }
+  end
+
+  test "refuses to overwrite a scratch database left by another build" do
+    execute("CREATE TABLE #{@scratch}.existing (id Int64) ENGINE=Memory")
+    error = assert_raises(Faraday::Error) { rebuild }
+    assert_includes error.response_body, "Scratch database must be empty"
+  end
+
+  test "deletes and changes replace membership at publication and a failed rebuild preserves both generations" do
+    rebuild
+    execute("INSERT INTO #{@mirror}.repositories (id, _peerdb_is_deleted, _peerdb_version) VALUES (2, 1, 2)")
+    execute("INSERT INTO #{@mirror}.manifests (id, _peerdb_is_deleted, _peerdb_version) VALUES (14, 1, 2)")
+    execute("INSERT INTO #{@mirror}.dependencies (id, _peerdb_is_deleted, _peerdb_version) VALUES (2, 1, 2)")
+    execute(<<~SQL)
+      INSERT INTO #{@mirror}.dependencies (id, manifest_id, ecosystem, package_name, _peerdb_version)
+      VALUES (25000000001, 11, 'PyPI', 'new', 2)
+    SQL
+    assert_equal 3, dependents.count
+    rebuild
+    assert_equal 0, dependents.count
+    assert_empty dependents.ids
+    assert_equal [1], dependents("new").ids
+    execute("TRUNCATE TABLE #{@mirror}.dependencies")
+    error = assert_raises(Faraday::Error) { rebuild }
+    assert_includes error.response_body, "Empty dependent repository rebuild"
+    assert_equal 1, dependents("new").count
+    rows = @client.query("SELECT count() AS n FROM dependent_repositories_previous WHERE ecosystem='pypi' AND package_name='torch'")
+    assert_equal 3, Integer(rows.first.fetch("n"))
+  end
+end
