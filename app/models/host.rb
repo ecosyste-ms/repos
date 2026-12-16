@@ -85,7 +85,10 @@ class Host < ApplicationRecord
     return nil if domain.blank?
     normalized = normalize_domain(domain)
     return nil if normalized.blank?
-    Host.where("lower(substring(url from '://([^/:]+)')) = ?", normalized).first
+    id = cache.fetch("domain:#{normalized}", skip_nil: true) do
+      Host.where("lower(substring(url from '://([^/:]+)')) = ?", normalized).order(:id).pick(:id)
+    end
+    cached_find(id)
   end
 
   def self.normalize_domain(input)
