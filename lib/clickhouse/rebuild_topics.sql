@@ -2,10 +2,12 @@
 CREATE TABLE topic_repositories_build
 ENGINE = MergeTree ORDER BY (topic, host_id, id) AS
 SELECT arrayJoin(labels) AS topic, assumeNotNull(host_id) AS host_id, id, labels,
-       full_name, stargazers_count, pushed_at, updated_at, last_synced_at, fork, archived
+       full_name, stargazers_count, pushed_at, created_at, updated_at, last_synced_at, fork, archived,
+       forks_count, open_issues_count, subscribers_count, size, language, tags_count
 FROM (
     SELECT id, host_id, arrayDistinct(arrayFilter(t -> notEmpty(t), topics)) AS labels,
-           full_name, stargazers_count, pushed_at, updated_at, last_synced_at, fork, archived
+           full_name, stargazers_count, pushed_at, created_at, updated_at, last_synced_at, fork, archived,
+           forks_count, open_issues_count, subscribers_count, size, language, tags_count
     FROM {source:Identifier}.repositories FINAL
     WHERE _peerdb_is_deleted = 0 AND host_id IS NOT NULL
       AND private = false AND ifNull(status, '') != 'Removed'

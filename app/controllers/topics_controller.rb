@@ -1,4 +1,6 @@
 class TopicsController < ApplicationController
+  include TopicListing
+
   VALID_TOPIC_PATTERN = /\A[a-z0-9][a-z0-9\-]*\z/
 
   def index
@@ -14,10 +16,6 @@ class TopicsController < ApplicationController
   end
 
   def show
-    # TODO(DB_PERF): topics#show disabled 2026-01-10
-    # topics @> ARRAY query on 297M rows is slow even with GIN index
-    # Combined with ORDER BY stargazers_count, it causes 15+ minute queries
-    # Needs: composite index, materialized view, or pre-computed topic pages
-    render plain: "Topic pages have been removed", status: :gone
+    show_html_topic(params[:id])
   end
 end

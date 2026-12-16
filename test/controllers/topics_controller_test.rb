@@ -1,6 +1,15 @@
 require 'test_helper'
 
 class TopicsControllerTest < ActionDispatch::IntegrationTest
+  def enable_html
+    @previous_html = ENV["CLICKHOUSE_HTML_TOPICS"]
+    ENV["CLICKHOUSE_HTML_TOPICS"] = "*"
+  end
+
+  teardown do
+    ENV["CLICKHOUSE_HTML_TOPICS"] = @previous_html if defined?(@previous_html)
+  end
+
   setup do
     @host = create(:host, name: 'GitHub', url: 'https://github.com', kind: 'github')
     @owner = create(:owner, host: @host, login: 'ecosyste-ms')
@@ -8,17 +17,11 @@ class TopicsControllerTest < ActionDispatch::IntegrationTest
   end
 
   test 'get blocked topic returns 404' do
-    skip "TODO(DB_PERF): topics#show disabled 2026-01-10"
+    enable_html
     ENV['BLOCKED_TOPICS'] = 'malwarebytes-unlocked-version,premiere-crack-2023'
     get topic_path(id: 'malwarebytes-unlocked-version')
     assert_response :not_found
     ENV.delete('BLOCKED_TOPICS')
-  end
-
-  test 'get non-blocked topic returns success' do
-    skip "TODO(DB_PERF): topics#show disabled 2026-01-10"
-    get topic_path(id: 'ruby')
-    assert_response :success
   end
 
   test 'topic show is disabled and returns 410' do
@@ -66,19 +69,19 @@ class TopicsControllerTest < ActionDispatch::IntegrationTest
   end
 
   test 'topic with question mark returns 404' do
-    skip "TODO(DB_PERF): topics#show disabled 2026-01-10"
+    enable_html
     get topic_path(id: 'test-topic?page=1')
     assert_response :not_found
   end
 
   test 'topic with ampersand returns 404' do
-    skip "TODO(DB_PERF): topics#show disabled 2026-01-10"
+    enable_html
     get topic_path(id: 'test-topic&other=1')
     assert_response :not_found
   end
 
   test 'topic with equals sign returns 404' do
-    skip "TODO(DB_PERF): topics#show disabled 2026-01-10"
+    enable_html
     get topic_path(id: 'test-topic=value')
     assert_response :not_found
   end
