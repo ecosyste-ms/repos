@@ -19,6 +19,17 @@ class HostTest < ActiveSupport::TestCase
       assert_equal 2, hosts_queries { 3.times { Host.find_by_name('github') } }
     end
 
+    should 'look a host up by domain once' do
+      assert_equal 2, hosts_queries { 3.times { assert_equal @host, Host.find_by_domain('github.com') } }
+    end
+
+    should 'not cache a missing domain' do
+      assert_nil Host.find_by_domain('codeberg.org')
+      codeberg = create(:host, name: 'Codeberg', url: 'https://codeberg.org')
+
+      assert_equal codeberg, Host.find_by_domain('codeberg.org')
+    end
+
     should 'return a fresh copy on each read' do
       refute_same Host.find_by_name('GitHub'), Host.find_by_name('GitHub')
     end
