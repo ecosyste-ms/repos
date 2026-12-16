@@ -23,6 +23,10 @@ module TopicListing
   def load_topic(default:, synced: false)
     return head :bad_request if %i[page per_page].any? { |key| params.key?(key) && !params[key].is_a?(String) }
 
+    response.cache_control.clear
+    expires_in 1.minute, public: true, must_revalidate: true
+    response.headers["CDN-Cache-Control"] = "max-age=60, must-revalidate"
+
     page = pagy_get_page({})
     limit = pagy_get_limit({})
     return head :bad_request unless page.positive? && limit.positive?

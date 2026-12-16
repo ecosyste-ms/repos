@@ -48,6 +48,39 @@ class TopicListingTest < ActionDispatch::IntegrationTest
     assert_equal ["rails"], response.parsed_body["related_topics"].pluck("name")
   end
 
+  test "global related links open topics containing punctuation and mixed case" do
+    ENV["CLICKHOUSE_HTML_TOPICS"] = "*"
+    labels = %w[c++ Node.js HTML/CSS c#]
+    @first.update_columns(topics: ["ruby", *labels])
+    execute(<<~SQL)
+      INSERT INTO repositories (id, host_id, topics, _peerdb_version)
+      VALUES (#{@first.id}, #{@github.id}, ['ruby','c++','Node.js','HTML/CSS','c#'], 1)
+    SQL
+    rebuild
+    get topic_path("ruby")
+    links = css_select("a.list-group-item").index_by { |link| link.text.strip.split.first }
+    labels.each do |label|
+      get links.fetch(label)["href"]
+      assert_response :success
+      assert_select "#repository_#{@first.id}"
+    end
+  end
+
+  test "enabled detail routes require revalidation after one minute at browsers and shared caches" do
+    ENV["CLICKHOUSE_HTML_TOPICS"] = ENV["CLICKHOUSE_API_TOPICS"] = "ruby"
+    [topic_path("ruby"), topic_host_path(@github, topic: "ruby"),
+     api_v1_topic_path("ruby"), api_v1_host_topic_path(@github, "ruby")].each do |path|
+      get path
+      assert_response :success
+      %w[Cache-Control CDN-Cache-Control].each do |header|
+        directives = response.headers.fetch(header).split(/,\s*/)
+        assert_includes directives, "max-age=60"
+        assert_includes directives, "must-revalidate"
+        refute_match(/stale-/, response.headers[header])
+      end
+    end
+  end
+
   test "API filters apply to totals, repositories and related topics" do
     ENV["CLICKHOUSE_API_TOPICS"] = "*"
     [{ fork: false, archived: false },

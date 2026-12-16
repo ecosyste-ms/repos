@@ -1,7 +1,7 @@
 class TopicsController < ApplicationController
   include TopicListing
 
-  VALID_TOPIC_PATTERN = /\A[a-z0-9][a-z0-9\-]*\z/
+  VALID_TOPIC_PATTERN = %r{\A[[:alnum:]][[:alnum:]_.+#/-]*\z}
 
   def index
     if params[:host_id]
