@@ -2,9 +2,12 @@ production:
   ignore_errors:
     - ActiveRecord::RecordNotFound
     - ActionController::RoutingError
+    - ActionController::UnknownFormat
     - ActiveRecord::QueryCanceled
     - Rack::Timeout::RequestTimeoutException
     - Octokit::ServerError
+    - Octokit::BadGateway
+    - Octokit::ServiceUnavailable
     - Faraday::ConnectionFailed
     - Faraday::TimeoutError
     - Addressable::URI::InvalidURIError
