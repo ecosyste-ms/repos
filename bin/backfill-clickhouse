@@ -1,0 +1,15 @@
+#!/usr/bin/env ruby
+require_relative "../lib/clickhouse/backfill"
+
+abort "usage: bin/backfill-clickhouse TABLE CHECKPOINT [MAX_BATCHES]" unless ARGV.size.between?(2, 3)
+table, checkpoint, limit = ARGV
+abort "unknown backfill table" unless Clickhouse::Backfill::COLUMNS.key?(table)
+
+destination = ClickhouseClient.from_env(backfill: true)
+PG.connect(ENV.fetch("BACKFILL_DATABASE_URL")) do |source|
+  source.exec("SET default_transaction_read_only = on; SET statement_timeout = '30s'; SET timezone = 'UTC'")
+  loader = Clickhouse::Backfill.new(source, destination, table: table, slot: ENV.fetch("PEERDB_SLOT"),
+                                     publication: ENV.fetch("PEERDB_PUBLICATION"), checkpoint: checkpoint,
+                                     batch_size: ENV.fetch("BATCH_SIZE", "50000"))
+  loader.run(max_batches: limit && Integer(limit), delay: Float(ENV.fetch("BATCH_DELAY", "0.1")))
+end
