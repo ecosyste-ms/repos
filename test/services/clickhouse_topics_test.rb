@@ -52,5 +52,10 @@ class ClickhouseTopicsTest < ActiveSupport::TestCase
     error = assert_raises(Faraday::Error) { rebuild }
     assert_includes error.response_body, "Empty topic rebuild"
     assert_equal [1], topics("go").ids
+
+    execute("INSERT INTO repositories (id, topics) VALUES (5, ['rust'])")
+    rebuild
+    assert_equal [5], topics("rust").ids
+    assert_equal "1", @client.query("SELECT toString(id) AS previous_id FROM topic_repositories_previous").first.fetch("previous_id")
   end
 end
