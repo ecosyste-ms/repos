@@ -30,6 +30,23 @@ class ApiV1TagsControllerTest < ActionDispatch::IntegrationTest
     assert_nil actual_response[unreleased_tag.name]['release_url']
   end
 
+  test 'tag listings preload release links without bodies or assets' do
+    release = @repository.releases.create!(tag: @tag, tag_name: 'v1.0.0', uuid: '1',
+      body: 'Release notes', assets: [{ 'name' => 'source.zip' }])
+
+    get api_v1_host_repository_tags_path(@host, @repository)
+    assert_response :success
+    assert_equal api_v1_host_repository_release_url(@host, @repository, release), response.parsed_body.sole['release_url']
+    linked = assigns(:tags).sole.release
+    refute linked.has_attribute?(:body)
+    refute linked.has_attribute?(:assets)
+
+    assert_no_queries_match(/FROM "releases"/) do
+      get api_v1_host_repository_tags_path(@host, @repository), headers: { 'If-None-Match' => response.headers['ETag'] }
+    end
+    assert_response :not_modified
+  end
+
   test 'invalid tag sort falls back to published at descending' do
     @tag.update!(published_at: 2.days.ago)
     newer_tag = @repository.tags.create!(name: '2.0.0', sha: 'feedface', published_at: 1.day.ago)
