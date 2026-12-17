@@ -15,6 +15,20 @@ class ApiV1ManifestsControllerTest < ActionDispatch::IntegrationTest
     actual_response = JSON.parse(@response.body)
 
     assert_equal actual_response.length, 1
+    assert_equal [], actual_response.first['dependencies']
+  end
+
+  test 'manifest dependencies preserve cleaned names, false and null fields' do
+    dep = create(:dependency, repository: @repository, manifest: @manifest, package_name: " @scope/pkg\n",
+                 requirements: '^2.0.0', kind: 'runtime', direct: false, optional: nil)
+
+    get api_v1_host_repository_manifests_path(@host, @repository)
+    assert_response :success
+
+    assert_equal({
+      'id' => dep.id, 'package_name' => '@scope/pkg', 'ecosystem' => 'npm',
+      'requirements' => '^2.0.0', 'direct' => false, 'kind' => 'runtime', 'optional' => nil
+    }, response.parsed_body.sole['dependencies'].sole)
   end
 
   test 'falls back to repository show when full_name ends in manifests' do

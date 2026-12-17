@@ -73,6 +73,20 @@ class ApiV1OwnersControllerTest < ActionDispatch::IntegrationTest
     assert_equal actual_response.length, 0
   end
 
+  test 'owner repository links escape nested names like the individual routes' do
+    repo = create(:repository, host: @host, owner: @owner.login, full_name: 'ecosyste-ms/group/repo.js')
+
+    get repositories_api_v1_host_owner_path(@host, @owner.login)
+    assert_response :success
+
+    item = response.parsed_body.sole
+    assert_equal api_v1_host_repository_url(@host, repo), item['repository_url']
+    assert_equal api_v1_host_repository_tags_url(@host, repo), item['tags_url']
+    assert_equal api_v1_host_repository_releases_url(@host, repo), item['releases_url']
+    assert_equal api_v1_host_repository_manifests_url(@host, repo), item['manifests_url']
+    assert_equal sbom_api_v1_host_repository_url(@host, repo), item['sbom_url']
+  end
+
   test 'invalid owner repository sort falls back to last synced descending' do
     older_repository = create(:repository, host: @host, owner: @owner.login, last_synced_at: 2.days.ago)
     newer_repository = create(:repository, host: @host, owner: @owner.login, last_synced_at: 1.day.ago)
