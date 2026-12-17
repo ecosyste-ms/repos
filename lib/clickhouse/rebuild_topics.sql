@@ -19,9 +19,8 @@ SELECT throwIf(count() = 0, 'Empty topic rebuild') FROM topic_repositories_build
 
 -- Each overlapping part adds a granule to small topic lookups.
 OPTIMIZE TABLE topic_repositories_build FINAL;
-SELECT throwIf(count() != 1, 'Incomplete topic compaction')
-FROM system.parts
-WHERE database = currentDatabase() AND table = 'topic_repositories_build' AND active;
+SELECT throwIf(uniqExact(_part) != 1, 'Incomplete topic compaction')
+FROM topic_repositories_build;
 
 CREATE TABLE IF NOT EXISTS topic_repositories AS topic_repositories_build;
 EXCHANGE TABLES topic_repositories AND topic_repositories_build;
