@@ -50,6 +50,7 @@ gem 'counter_culture'
 gem 'after_commit_action'
 gem 'postgresql_cursor'
 gem 'packageurl-ruby', require: 'package_url'
+gem 'purl', github: 'andrew/purl', ref: '12b0e6dcb9d0371981df7893c3e7a6c68ddd9af7'
 gem 'csv'
 gem 'ostruct'
 gem "rack-timeout"

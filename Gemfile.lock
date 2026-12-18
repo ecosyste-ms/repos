@@ -1,3 +1,10 @@
+GIT
+  remote: https://github.com/andrew/purl.git
+  revision: 12b0e6dcb9d0371981df7893c3e7a6c68ddd9af7
+  ref: 12b0e6dcb9d0371981df7893c3e7a6c68ddd9af7
+  specs:
+    purl (2.0.0)
+
 GEM
   remote: https://rubygems.org/
   specs:
@@ -424,6 +431,7 @@ DEPENDENCIES
   pghero
   postgresql_cursor
   puma
+  purl!
   rack-cors
   rack-timeout
   rails-controller-testing
@@ -565,6 +573,7 @@ CHECKSUMS
   prism (2.3.0-x86_64-linux-musl) sha256=e431e11aa598aef88563449db6f58bb60217634be1721f662af8d8a3e4d4261c
   public_suffix (7.1.0) sha256=065ce917c650e71ed3b79f29f950cc64bcec8bf360baf664e0d850a8f3d79db9
   puma (8.2.0) sha256=236da0618bbdfeca3e386cbe62ec186f712ec6f1227a8569a531392dcd9f8fde
+  purl (2.0.0)
   racc (1.8.1) sha256=4a7f6929691dbec8b5209a0b373bc2614882b55fc5d2e447a21aaa691303d62f
   rack (3.2.9) sha256=8235c1d08f0c461bedcff4413bbeba888173e5b09e1332ae951c98f0ee460dcc
   rack-cors (3.0.0) sha256=7b95be61db39606906b61b83bd7203fa802b0ceaaad8fcb2fef39e097bf53f68

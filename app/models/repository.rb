@@ -740,25 +740,10 @@ class Repository < ApplicationRecord
     ).to_s
   end
   
-  def convert_purl_type(purl_type)
-    case purl_type
-    when "actions"
-      "githubactions"
-    when "elpa"
-      "melpa"
-    when "go"
-      "golang"
-    when "homebrew"
-      "brew"
-    when "packagist"
-      "composer"
-    when "rubygems"
-      "gem"
-    when "swiftpm"
-      "swift"
-    else
-      purl_type
-    end
+  def dependency_purl(dep, version: nil)
+    Purl.from_ecosystem(dep.ecosystem, dep.package_name, version: version).to_s
+  rescue Purl::Error
+    nil
   end
 
   def sbom
@@ -782,11 +767,13 @@ class Repository < ApplicationRecord
       },
       components: manifests.includes(:dependencies).flat_map do |manifest|
         manifest.dependencies.map do |dep|
+          # requirements is a range outside lockfiles
+          version = manifest.lockfile? ? dep.requirements : nil
           {
             type: "library",
             name: dep.package_name,
-            version: dep.requirements,
-            purl: "pkg:#{convert_purl_type(dep.ecosystem)}/#{dep.package_name}",
+            version: version,
+            purl: dependency_purl(dep, version: version),
             properties: [
               {
                 name: "filePath",
