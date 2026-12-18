@@ -19,8 +19,51 @@ class Api::V1::UsageController < Api::V1::ApplicationController
   end
 
   def dependent_repositories
-    @usage = find_or_create_usage!
+    load_clickhouse_dependents if clickhouse_dependents?
+    unless @repositories
+      @usage = find_or_create_usage!
+      @pagy, @repositories = pagy_countless(dependent_repository_scope)
+    end
 
+    fresh_when @repositories, public: true
+    if params.key?(:clickhouse) || @lookup_failed
+      response.headers.delete("CDN-Cache-Control")
+      response.headers["X-Source"] = @usage ? "postgres" : "clickhouse"
+      no_store
+    end
+  end
+
+  def clickhouse_dependents?
+    return params[:clickhouse] == "true" if params.key?(:clickhouse)
+
+    ecosystems = ENV["CLICKHOUSE_DEPENDENT_REPOSITORIES"].to_s.downcase.split(",").map(&:strip)
+    ecosystems.include?("*") || ecosystems.include?(params[:ecosystem].downcase)
+  end
+
+  def load_clickhouse_dependents
+    page = Pagy::Countless.new(page: pagy_get_page({}), limit: pagy_get_limit({}))
+    boolean = ActiveModel::Type::Boolean.new
+    lookup = ClickhouseDependentRepositories.new(params[:ecosystem], params[:name],
+      after_id: params[:after_id].presence, min_stars: params[:min_stars].presence,
+      fork: boolean.cast(params[:fork].presence), archived: boolean.cast(params[:archived].presence),
+      starred: params[:starred].present?)
+    ids = lookup.ids(sort: params[:sort].presence || "id", order: params[:order].presence || "asc",
+                     page: page.page, per_page: page.limit, lookahead: true)
+    if ids.empty? && !PackageUsage.exists?(ecosystem: params[:ecosystem], name: params[:name])
+      return
+    end
+
+    @pagy = page.finalize(ids.size)
+    @repositories = Repository.visible_in_order(ids.take(page.limit))
+  rescue ArgumentError
+    # PostgreSQL applies the existing defaults for unsupported sort and filter values.
+    nil
+  rescue ClickhouseClient::Error, Faraday::Error, JSON::ParserError, KeyError => error
+    Rails.error.report(error, handled: true)
+    @lookup_failed = true
+  end
+
+  def dependent_repository_scope
     scope = @usage.repositories.includes(:host, :scorecard)
 
     scope = scope.order(*sanitize_orders(Repository.sortable_columns, default: 'id', default_order: 'asc', model: Repository))
@@ -34,8 +77,7 @@ class Api::V1::UsageController < Api::V1::ApplicationController
     scope = scope.starred if params[:starred].present?
     scope = scope.minimum_stars(params[:min_stars]) if params[:min_stars].present?
 
-    @pagy, @repositories = pagy_countless(scope)
-    fresh_when @repositories, public: true
+    scope
   end
 
   def ping

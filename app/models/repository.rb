@@ -49,6 +49,21 @@ class Repository < ApplicationRecord
   scope :with_metadata, -> { where("length(metadata::text) > 2") }
   scope :has_scorecard, -> { joins(:scorecard) }
 
+  def self.visible_in_order(page_ids, host_id: nil)
+    scope = Repository.where(id: page_ids, private: false).includes(:host, :scorecard)
+    scope = scope.where(host_id: host_id) if host_id
+    records = scope.where(<<~SQL).index_by(&:id)
+      NOT EXISTS (
+        SELECT 1 FROM owners
+        WHERE owners.host_id = repositories.host_id AND owners.hidden
+          AND lower(owners.login) = lower(coalesce(repositories.owner, split_part(repositories.full_name, '/', 1)))
+      )
+    SQL
+    page_ids.filter_map { |id| records[id] }.select do |repo|
+      repo.host && repo.full_name.present? && repo.owner.present? && repo.status != "Removed" && !repo.has_blocked_topic?
+    end
+  end
+
   def self.sortable_columns
     {
       'id' => 'repositories.id',

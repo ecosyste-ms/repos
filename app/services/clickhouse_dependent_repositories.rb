@@ -16,11 +16,11 @@ class ClickhouseDependentRepositories
       end
     end
     if after_id
-      @params[:after] = Integer(after_id)
+      @params[:after] = Integer(after_id.to_s, 10)
       @conditions << "id > {after:Int64}"
     end
     if min_stars
-      @params[:stars] = Integer(min_stars)
+      @params[:stars] = Integer(min_stars.to_s, 10)
       @conditions << "stargazers_count >= {stars:Int64}"
     end
   end
@@ -29,12 +29,12 @@ class ClickhouseDependentRepositories
     Integer(query("count() AS total").first.fetch("total"))
   end
 
-  def ids(sort: "id", order: "asc", page: 1, per_page: 20)
+  def ids(sort: "id", order: "asc", page: 1, per_page: 20, lookahead: false)
     raise ArgumentError, "invalid page" unless page.is_a?(Integer) && page.positive?
     raise ArgumentError, "invalid page size" unless per_page.is_a?(Integer) && per_page.between?(1, 1000)
 
     rows = query("id", "ORDER BY #{ordering(sort, order)} LIMIT {size:UInt32} OFFSET {offset:UInt64}",
-                 size: per_page, offset: (page - 1) * per_page)
+                 size: per_page + (lookahead ? 1 : 0), offset: (page - 1) * per_page)
     rows.map { |row| Integer(row.fetch("id")) }
   end
 
