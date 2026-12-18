@@ -140,7 +140,7 @@ class ApiV1UsageControllerTest < ActionDispatch::IntegrationTest
 
   test "invalid dependent repository sort falls back to id ascending" do
     usage = create(:package_usage, ecosystem: 'npm', name: 'lodash')
-    repositories = create_list(:repository, 2)
+    repositories = create_list(:repository, 2, private: false)
     usage.repositories << repositories.reverse
 
     get api_v1_usage_dependent_repositories_url('npm', 'lodash'), params: { sort: 'cast(uuid as integer)' }

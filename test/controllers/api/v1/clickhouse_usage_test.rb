@@ -1,0 +1,177 @@
+require "test_helper"
+
+class ClickhouseUsageTest < ActionDispatch::IntegrationTest
+  setup do
+    @previous = ENV.delete("CLICKHOUSE_DEPENDENT_REPOSITORIES")
+    @usage = create(:package_usage, ecosystem: "pypi", name: "torch")
+    @repos = %w[z a b].map do |name|
+      create(:repository, full_name: "org/#{name}", owner: "org", private: false, stargazers_count: 10)
+    end
+    @usage.repositories << @repos
+    @url = api_v1_usage_dependent_repositories_url("pypi", "torch")
+  end
+
+  teardown do
+    ENV["CLICKHOUSE_DEPENDENT_REPOSITORIES"] = @previous
+    @admin&.post("", "DROP DATABASE IF EXISTS #{@database} SYNC")
+    WebMock.disable_net_connect!
+  end
+
+  def setup_clickhouse
+    url = ENV["CLICKHOUSE_TEST_URL"] || skip("set CLICKHOUSE_TEST_URL")
+    WebMock.disable_net_connect!(allow: url)
+    @admin = Faraday.new(url: url) { |http| http.response :raise_error }
+    @database = "usage_#{SecureRandom.hex(8)}"
+    @admin.post("", "CREATE DATABASE #{@database}")
+    @admin.post("", <<~SQL)
+      CREATE TABLE #{@database}.dependent_repositories
+        (id Int64, ecosystem String, package_name String, name_rank UInt64,
+         fork Bool, archived Bool, stargazers_count Int32) ENGINE = Memory
+    SQL
+    @repos.zip([3, 1, 2]).each do |repo, rank|
+      @admin.post("", "INSERT INTO #{@database}.dependent_repositories VALUES (#{repo.id}, 'pypi', 'torch', #{rank}, false, false, 10)")
+    end
+    client = ClickhouseClient.new(url: url, database: @database, user: "default", password: "")
+    ClickhouseClient.stubs(:from_env).returns(client)
+    client
+  end
+
+  test "matches the PostgreSQL JSON and pagination with a filtered ClickHouse page" do
+    setup_clickhouse
+    filters = { sort: "full_name", order: "asc", per_page: 2, fork: "false", archived: "false",
+                starred: "true", min_stars: 5, after_id: @repos.first.id - 1 }
+    get @url, params: filters
+    assert_response :success
+    json = response.body
+    links = response.headers.fetch("Link")
+    assert_includes links, "next"
+
+    ENV["CLICKHOUSE_DEPENDENT_REPOSITORIES"] = "npm, PyPI"
+    get @url, params: filters
+    assert_response :success
+    assert_equal json, response.body
+    assert_equal links, response.headers["Link"]
+    get @url, params: filters.merge(page: 2, clickhouse: "true")
+    assert_equal "clickhouse", response.headers["X-Source"]
+    assert_equal [@repos.first.id], response.parsed_body.pluck("id")
+    assert_includes response.headers["Cache-Control"], "no-store"
+    assert_nil response.headers["CDN-Cache-Control"]
+
+    @repos.second.update_column(:private, true)
+    get @url, params: filters
+    assert_equal [@repos.third.id, @repos.first.id], response.parsed_body.pluck("id")
+    assert_not_includes response.headers["Link"].to_s, "next"
+    get @url, params: filters.merge(per_page: 1, page: 2)
+    assert_equal [@repos.first.id], response.parsed_body.pluck("id")
+    assert_not_includes response.headers["Link"].to_s, "next"
+    get @url, params: filters.merge(min_stars: "011")
+    assert_equal [], response.parsed_body
+  end
+
+  test "both sources derive missing owners and still respect hidden owners" do
+    setup_clickhouse
+    @repos.first.update_column(:owner, nil)
+    @repos.second.update_column(:owner, nil)
+    create(:owner, host: @repos.second.host, login: "ORG", hidden: true)
+
+    %w[true false].each do |override|
+      get @url, params: { clickhouse: override }
+      assert_response :success
+      assert_equal [@repos.first.id, @repos.third.id], response.parsed_body.pluck("id")
+      assert_equal "org", response.parsed_body.first.fetch("owner")
+    end
+  end
+
+  test "publishing between lookups cannot mix dependent repository snapshots" do
+    client = setup_clickhouse
+    table = "#{@database}.dependent_repositories"
+    @admin.post("", "CREATE TABLE #{@database}.replacement AS #{table}")
+    @admin.post("", "INSERT INTO #{@database}.replacement SELECT * FROM #{table} WHERE id != #{@repos.first.id}")
+    @admin.post("", "TRUNCATE TABLE #{table}")
+    @admin.post("", "INSERT INTO #{table} VALUES (#{@repos.first.id}, 'pypi', 'torch', 0, false, false, 10)")
+    @admin.post("", "INSERT INTO #{table} SELECT number + 1000000, 'pypi', 'torch', 0, false, false, 0 FROM numbers(63)")
+    admin = @admin
+    exchange = "EXCHANGE TABLES #{table} AND #{@database}.replacement"
+    client.define_singleton_method(:query) do |*args|
+      super(*args).tap do
+        admin.post("", exchange) if exchange
+        exchange = nil
+      end
+    end
+
+    get @url, params: { per_page: 2, clickhouse: "true" }
+    assert_response :success
+    assert_equal "clickhouse", response.headers["X-Source"]
+    assert_equal @repos.last(2).map(&:id), response.parsed_body.pluck("id")
+  end
+
+  test "a full page still has a next link at the maximum page size" do
+    setup_clickhouse
+    host_id = @repos.first.host_id
+    rows = 998.times.map do |i|
+      { host_id: host_id, full_name: "org/project#{i}", owner: "org", private: false,
+        created_at: Time.current, updated_at: Time.current }
+    end
+    ids = Repository.insert_all!(rows, returning: [:id]).rows.flatten.sort
+    values = ids.map { |id| "(#{id}, 'pypi', 'torch', 0, false, false, 0)" }.join(",")
+    @admin.post("", "INSERT INTO #{@database}.dependent_repositories VALUES #{values}")
+
+    get @url, params: { per_page: 1000, clickhouse: "true" }
+    assert_equal 1000, response.parsed_body.size
+    assert_includes response.headers["Link"], "next"
+    get @url, params: { per_page: 1000, page: 2, clickhouse: "true" }
+    assert_equal [ids.last], response.parsed_body.pluck("id")
+  end
+
+  test "both paths exclude hidden owners, private, removed and blocked repositories before pagination" do
+    create(:owner, host: @repos.first.host, login: "ORG", hidden: true)
+    @repos.second.update_column(:private, true)
+    @repos.third.update_column(:status, "Removed")
+    blocked = create(:repository, private: false, topics: ["blocked"])
+    visible = create(:repository, private: false)
+    @usage.repositories << [blocked, visible]
+    Repository.stubs(:blocked_topics).returns(["blocked"])
+    ids = (1000000..1000063).to_a + (@repos + [blocked, visible]).map(&:id)
+    client = Object.new
+    client.define_singleton_method(:query) do |_sql, params|
+      ids.drop(params.fetch(:offset)).take(params.fetch(:size)).map { |id| { "id" => id } }
+    end
+    ClickhouseClient.stubs(:from_env).returns(client)
+    %w[true false].each do |override|
+      get @url, params: { clickhouse: override, per_page: 1 }
+      assert_response :success
+      assert_equal [visible.id], response.parsed_body.pluck("id")
+      assert_not_includes response.headers["Link"].to_s, "next"
+    end
+  end
+
+  test "a differently cased ecosystem still requires an exact usage or dependency" do
+    ClickhouseClient.expects(:from_env).never
+    get api_v1_usage_dependent_repositories_url("PyPI", "torch"), params: { clickhouse: "true" }
+    assert_response :not_found
+  end
+
+  test "invalid ordering uses PostgreSQL but unexpected argument errors propagate" do
+    ClickhouseClient.stubs(:from_env).returns(Object.new)
+    get @url, params: { clickhouse: "true", sort: "invalid" }
+    assert_equal "postgres", response.headers["X-Source"]
+    assert_equal @repos.map(&:id), response.parsed_body.pluck("id")
+
+    ClickhouseClient.stubs(:from_env).raises(ArgumentError, "unexpected client error")
+    get @url, params: { clickhouse: "true" }
+    assert_response :internal_server_error
+  end
+
+  test "override uses PostgreSQL and failure falls back without caching" do
+    ENV["CLICKHOUSE_DEPENDENT_REPOSITORIES"] = "*"
+    ClickhouseClient.expects(:from_env).once.raises(ClickhouseClient::Error)
+    get @url, params: { clickhouse: "false" }
+    assert_equal "postgres", response.headers["X-Source"]
+    assert_includes response.headers["Cache-Control"], "no-store"
+    get @url
+    assert_response :success
+    assert_equal @repos.map(&:id), response.parsed_body.pluck("id")
+    assert_includes response.headers["Cache-Control"], "no-store"
+    assert_nil response.headers["CDN-Cache-Control"]
+  end
+end

@@ -1,4 +1,8 @@
 class ClickhouseDependentRepositories
+  MAX_CANDIDATES = 200_000
+
+  class InvalidFilter < ArgumentError; end
+
   def initialize(ecosystem, package_name, after_id: nil, fork: nil, archived: nil, starred: nil,
                  min_stars: nil, client: ClickhouseClient.from_env)
     @client = client
@@ -6,7 +10,7 @@ class ClickhouseDependentRepositories
     @conditions = ["ecosystem = {ecosystem:String}", "package_name = {package:String}"]
     { fork: fork, archived: archived, starred: starred }.each do |key, value|
       next if value.nil?
-      raise ArgumentError, "expected a boolean for #{key}" unless [true, false].include?(value)
+      raise InvalidFilter, "expected a boolean for #{key}" unless [true, false].include?(value)
 
       if key == :starred
         @conditions << "stargazers_count > 0" if value
@@ -16,13 +20,19 @@ class ClickhouseDependentRepositories
       end
     end
     if after_id
-      @params[:after] = Integer(after_id)
+      @params[:after] = integer_filter(after_id)
       @conditions << "id > {after:Int64}"
     end
     if min_stars
-      @params[:stars] = Integer(min_stars)
+      @params[:stars] = integer_filter(min_stars)
       @conditions << "stargazers_count >= {stars:Int64}"
     end
+  end
+
+  def integer_filter(value)
+    Integer(value.to_s, 10)
+  rescue ArgumentError
+    raise InvalidFilter, "expected an integer"
   end
 
   def count
@@ -30,22 +40,47 @@ class ClickhouseDependentRepositories
   end
 
   def ids(sort: "id", order: "asc", page: 1, per_page: 20)
-    raise ArgumentError, "invalid page" unless page.is_a?(Integer) && page.positive?
-    raise ArgumentError, "invalid page size" unless per_page.is_a?(Integer) && per_page.between?(1, 1000)
+    raise InvalidFilter, "invalid page" unless page.is_a?(Integer) && page.positive?
+    raise InvalidFilter, "invalid page size" unless per_page.is_a?(Integer) && per_page.between?(1, 1000)
 
+    ordered_ids(sort, order, per_page, (page - 1) * per_page)
+  end
+
+  def visible_page(page, sort:, order:)
+    needed = page.offset + page.limit + 1
+    size = [needed, 64].max
+    loop do
+      # A rebuild can swap tables between queries, so each retry starts at zero.
+      ids = ordered_ids(sort, order, size, 0)
+      visible = ids.each_slice(5000).lazy.flat_map do |batch|
+        allowed = Repository.visible_for_listing.where(id: batch).pluck(:id).to_set
+        batch.select { |id| allowed.include?(id) }
+      end.drop(page.offset).take(page.limit + 1).force
+
+      if visible.size > page.limit || ids.size < size
+        page.finalize(visible.size)
+        return Repository.visible_in_order(visible.take(page.limit))
+      end
+
+      raise ClickhouseClient::Error, "Too many hidden dependent repositories" if size >= MAX_CANDIDATES
+      size = [size * 2, MAX_CANDIDATES].min
+    end
+  end
+
+  def ordered_ids(sort, order, size, offset)
     rows = query("id", "ORDER BY #{ordering(sort, order)} LIMIT {size:UInt32} OFFSET {offset:UInt64}",
-                 size: per_page, offset: (page - 1) * per_page)
+                 size: size, offset: offset)
     rows.map { |row| Integer(row.fetch("id")) }
   end
 
   def ordering(sort, order)
     fields = sort.to_s.split(",")
     directions = order.to_s.downcase.split(",")
-    raise ArgumentError, "invalid ordering" if fields.empty? || fields.size != directions.size
+    raise InvalidFilter, "invalid ordering" if fields.empty? || fields.size != directions.size
 
     clauses = fields.zip(directions).map do |field, direction|
-      raise ArgumentError, "invalid sort" unless Repository.sortable_columns.key?(field)
-      raise ArgumentError, "invalid direction" unless %w[asc desc].include?(direction)
+      raise InvalidFilter, "invalid sort" unless Repository.sortable_columns.key?(field)
+      raise InvalidFilter, "invalid direction" unless %w[asc desc].include?(direction)
 
       column = field == "full_name" ? "name_rank" : field
       "#{column} #{direction.upcase} NULLS LAST"

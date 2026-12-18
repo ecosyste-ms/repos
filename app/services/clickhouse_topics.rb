@@ -68,18 +68,8 @@ class ClickhouseTopics
 
   def repositories(**options)
     page_ids = ids(**options)
-    scope = Repository.where(id: page_ids, private: false).includes(:host, :scorecard)
-    scope = scope.where(host_id: @params[:host]) if @params[:host]
-    records = scope.where(<<~SQL).index_by(&:id)
-      NOT EXISTS (
-        SELECT 1 FROM owners
-        WHERE owners.host_id = repositories.host_id AND owners.hidden
-          AND lower(owners.login) = lower(coalesce(repositories.owner, split_part(repositories.full_name, '/', 1)))
-      )
-    SQL
-    page_ids.filter_map { |id| records[id] }.select do |repo|
-      repo.host && repo.full_name.present? && repo.owner.present? && repo.status != "Removed" &&
-        repo.topics&.include?(@params[:topic]) && !repo.has_blocked_topic?
+    Repository.visible_in_order(page_ids, host_id: @params[:host]).select do |repo|
+      repo.topics&.include?(@params[:topic])
     end
   end
 

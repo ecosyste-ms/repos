@@ -49,6 +49,29 @@ class Repository < ApplicationRecord
   scope :with_metadata, -> { where("length(metadata::text) > 2") }
   scope :has_scorecard, -> { joins(:scorecard) }
 
+  def self.visible_for_listing
+    owner_sql = "coalesce(repositories.owner, split_part(repositories.full_name, '/', 1))"
+    scope = joins(:host).where(private: false)
+      .where("repositories.status IS DISTINCT FROM 'Removed'")
+      .where("repositories.full_name ~ '[^[:space:]]' AND #{owner_sql} ~ '[^[:space:]]'")
+    blocked = blocked_topics
+    scope = scope.where("NOT coalesce(repositories.topics && ARRAY[?]::varchar[], false)", blocked) if blocked.any?
+    scope.where(<<~SQL)
+      NOT EXISTS (
+        SELECT 1 FROM owners
+        WHERE owners.host_id = repositories.host_id AND owners.hidden
+          AND lower(owners.login) = lower(#{owner_sql})
+      )
+    SQL
+  end
+
+  def self.visible_in_order(page_ids, host_id: nil)
+    scope = visible_for_listing.where(id: page_ids).preload(:host, :scorecard)
+    scope = scope.where(host_id: host_id) if host_id
+    records = scope.index_by(&:id)
+    page_ids.filter_map { |id| records[id] }
+  end
+
   def self.sortable_columns
     {
       'id' => 'repositories.id',
