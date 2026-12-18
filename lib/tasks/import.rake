@@ -8,13 +8,20 @@ namespace :import do
 
     ## TODO check number of database records and skip existing lookups if count is zero
 
-    path = "libraries-1.6.0-2020-01-12/repositories-1.6.0-2020-01-12.csv"
+    release = 'libraries-1.6.0-2020-01-12'
+    csv = File.join(release, 'repositories-1.6.0-2020-01-12.csv')
+    path = File.exist?(csv) ? csv : File.join('data', csv)
 
-    if !File.exist?(path)
+    unless File.exist?(path)
       ## TODO rehost repos csv for faster/smaller download
       url = 'https://zenodo.org/record/3626071/files/libraries-1.6.0-2020-01-12.tar.gz?download=1' # 36.6 million repos
-      `wget -O libraries-1.6.0-2020-01-12.tar.gz 'https://zenodo.org/record/3626071/files/libraries-1.6.0-2020-01-12.tar.gz?download=1'`
-      `tar -xf libraries-1.6.0-2020-01-12.tar.gz`
+      FileUtils.mkdir_p(File.dirname(path))
+      Dir.mktmpdir('libraries-', 'data') do |dir|
+        archive = File.join(dir, "#{release}.tar.gz")
+        system('wget', '-O', archive, url, exception: true)
+        system('tar', '-xf', archive, '-C', dir, exception: true)
+        File.rename(File.join(dir, csv), path)
+      end
     end
 
     repos = []

@@ -12,6 +12,14 @@ class Tag < ApplicationRecord
   has_many :manifests, dependent: :destroy
   has_one :release, dependent: :nullify
 
+  def self.preload_release_links(tags)
+    ActiveRecord::Associations::Preloader.new(
+      records: tags,
+      associations: :release,
+      scope: Release.select(:id, :tag_id, :tag_name)
+    ).call
+  end
+
   def self.sortable_columns
     # Only published_at is backed by the (repository_id, published_at) index.
     # Other columns let the planner walk tags_pkey filtering by repository_id,

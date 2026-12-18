@@ -13,12 +13,10 @@ class Api::V1::TagsController < Api::V1::ApplicationController
         return
       end
 
-      scope = @repository.tags.includes(:release)
-
-      scope = scope.order(*sanitize_orders(Tag.sortable_columns, default: 'published_at', model: Tag))
+      scope = @repository.tags.order(*sanitize_orders(Tag.sortable_columns, default: 'published_at', model: Tag))
 
       @pagy, @tags = pagy_countless(scope)
-      fresh_when @tags, public: true
+      Tag.preload_release_links(@tags) if stale?(@tags, public: true)
     end
   end
 

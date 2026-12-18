@@ -8,6 +8,10 @@ tmp/cache
 test
 vendor
 coverage/
+redis.json
+github_tokens.json
+data/redis.json
+data/github_tokens.json
 .bundle
 .ruby-version
 

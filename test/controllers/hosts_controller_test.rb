@@ -14,6 +14,16 @@ class HostsControllerTest < ActionDispatch::IntegrationTest
     )
   end
 
+  def enable_topic
+    @previous_topics = ENV["CLICKHOUSE_HTML_TOPICS"]
+    ENV["CLICKHOUSE_HTML_TOPICS"] = "*"
+    ClickhouseTopics.stubs(:new).returns(stub(count: 1, repositories: [@repo], related: []))
+  end
+
+  teardown do
+    ENV["CLICKHOUSE_HTML_TOPICS"] = @previous_topics if defined?(@previous_topics)
+  end
+
   test 'get a host' do
     get host_path(id: @host.name)
     assert_response :success
@@ -21,7 +31,7 @@ class HostsControllerTest < ActionDispatch::IntegrationTest
   end
 
   test 'topic route with simple topic' do
-    skip "TODO(DB_PERF): hosts#topic disabled 2026-01-10"
+    enable_topic
     get topic_host_path(id: @host.name, topic: 'ruby')
     assert_response :success
     assert_equal 'hosts', controller.controller_name
@@ -29,7 +39,7 @@ class HostsControllerTest < ActionDispatch::IntegrationTest
   end
 
   test 'topic route with topic containing dots' do
-    skip "TODO(DB_PERF): hosts#topic disabled 2026-01-10"
+    enable_topic
     get topic_host_path(id: @host.name, topic: 'Node.js')
     assert_response :success
     assert_equal 'hosts', controller.controller_name
@@ -38,7 +48,7 @@ class HostsControllerTest < ActionDispatch::IntegrationTest
   end
 
   test 'topic route with topic containing forward slashes' do
-    skip "TODO(DB_PERF): hosts#topic disabled 2026-01-10"
+    enable_topic
     get topic_host_path(id: @host.name, topic: 'HTML/CSS')
     assert_response :success
     assert_equal 'hosts', controller.controller_name
@@ -47,7 +57,7 @@ class HostsControllerTest < ActionDispatch::IntegrationTest
   end
 
   test 'topic route with complex topic' do
-    skip "TODO(DB_PERF): hosts#topic disabled 2026-01-10"
+    enable_topic
     get topic_host_path(id: @host.name, topic: 'some/ip')
     assert_response :success
     assert_equal 'hosts', controller.controller_name
@@ -102,7 +112,7 @@ class HostsControllerTest < ActionDispatch::IntegrationTest
   end
 
   test 'blocked topic page returns 404' do
-    skip "TODO(DB_PERF): hosts#topic disabled 2026-01-10"
+    enable_topic
     blocked_repo = @host.repositories.create!(
       full_name: 'test/blocked',
       owner: 'test',
@@ -120,7 +130,7 @@ class HostsControllerTest < ActionDispatch::IntegrationTest
   end
 
   test 'non-blocked topic page returns success' do
-    skip "TODO(DB_PERF): hosts#topic disabled 2026-01-10"
+    enable_topic
     get topic_host_path(id: @host.name, topic: 'ruby')
     assert_response :success
   end

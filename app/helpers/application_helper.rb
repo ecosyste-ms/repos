@@ -2,6 +2,19 @@ module ApplicationHelper
   include Pagy::Frontend
   include SanitizeUrl
 
+  RELEASE_MARKDOWN = Commonmarker.new(
+    options: {
+      parse: { smart: true },
+      extension: { table: true, autolink: true, strikethrough: true, tasklist: true, shortcodes: true, header_ids: "" },
+      render: { hardbreaks: true, github_pre_lang: true, escaped_char_spans: true, unsafe: false }
+    },
+    plugins: { syntax_highlighter: { theme: "base16-ocean.dark" } }
+  )
+
+  def render_release_markdown(body)
+    RELEASE_MARKDOWN.to_html(body).html_safe
+  end
+
   def sort_by_semver_range(hash, limit)
     hash.sort_by{|_k,v| -v}
                .first(limit)
