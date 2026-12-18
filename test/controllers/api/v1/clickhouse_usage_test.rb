@@ -33,6 +33,7 @@ class ClickhouseUsageTest < ActionDispatch::IntegrationTest
     end
     client = ClickhouseClient.new(url: url, database: @database, user: "default", password: "")
     ClickhouseClient.stubs(:from_env).returns(client)
+    client
   end
 
   test "matches the PostgreSQL JSON and pagination with a filtered ClickHouse page" do
@@ -65,6 +66,43 @@ class ClickhouseUsageTest < ActionDispatch::IntegrationTest
     assert_not_includes response.headers["Link"].to_s, "next"
     get @url, params: filters.merge(min_stars: "011")
     assert_equal [], response.parsed_body
+  end
+
+  test "both sources derive missing owners and still respect hidden owners" do
+    setup_clickhouse
+    @repos.first.update_column(:owner, nil)
+    @repos.second.update_column(:owner, nil)
+    create(:owner, host: @repos.second.host, login: "ORG", hidden: true)
+
+    %w[true false].each do |override|
+      get @url, params: { clickhouse: override }
+      assert_response :success
+      assert_equal [@repos.first.id, @repos.third.id], response.parsed_body.pluck("id")
+      assert_equal "org", response.parsed_body.first.fetch("owner")
+    end
+  end
+
+  test "publishing between lookups cannot mix dependent repository snapshots" do
+    client = setup_clickhouse
+    table = "#{@database}.dependent_repositories"
+    @admin.post("", "CREATE TABLE #{@database}.replacement AS #{table}")
+    @admin.post("", "INSERT INTO #{@database}.replacement SELECT * FROM #{table} WHERE id != #{@repos.first.id}")
+    @admin.post("", "TRUNCATE TABLE #{table}")
+    @admin.post("", "INSERT INTO #{table} VALUES (#{@repos.first.id}, 'pypi', 'torch', 0, false, false, 10)")
+    @admin.post("", "INSERT INTO #{table} SELECT number + 1000000, 'pypi', 'torch', 0, false, false, 0 FROM numbers(63)")
+    admin = @admin
+    exchange = "EXCHANGE TABLES #{table} AND #{@database}.replacement"
+    client.define_singleton_method(:query) do |*args|
+      super(*args).tap do
+        admin.post("", exchange) if exchange
+        exchange = nil
+      end
+    end
+
+    get @url, params: { per_page: 2, clickhouse: "true" }
+    assert_response :success
+    assert_equal "clickhouse", response.headers["X-Source"]
+    assert_equal @repos.last(2).map(&:id), response.parsed_body.pluck("id")
   end
 
   test "a full page still has a next link at the maximum page size" do

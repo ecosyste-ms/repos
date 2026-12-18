@@ -1,4 +1,6 @@
 class ClickhouseDependentRepositories
+  MAX_CANDIDATES = 200_000
+
   class InvalidFilter < ArgumentError; end
 
   def initialize(ecosystem, package_name, after_id: nil, fork: nil, archived: nil, starred: nil,
@@ -45,25 +47,24 @@ class ClickhouseDependentRepositories
   end
 
   def visible_page(page, sort:, order:)
-    remaining = page.offset
-    visible = []
-    offset = 0
-    # The offset counts visible repositories, so check earlier IDs without loading their records.
-    size = (remaining + page.limit + 1).clamp(64, 5000)
+    needed = page.offset + page.limit + 1
+    size = [needed, 64].max
     loop do
-      batch = ordered_ids(sort, order, size, offset)
-      exhausted = batch.size < size
-      allowed = Repository.visible_for_listing.where(id: batch).pluck(:id).to_set
-      batch.select! { |id| allowed.include?(id) }
-      visible.concat(batch.drop(remaining))
-      remaining = [remaining - batch.size, 0].max
-      break if visible.size > page.limit || exhausted
+      # A rebuild can swap tables between queries, so each retry starts at zero.
+      ids = ordered_ids(sort, order, size, 0)
+      visible = ids.each_slice(5000).lazy.flat_map do |batch|
+        allowed = Repository.visible_for_listing.where(id: batch).pluck(:id).to_set
+        batch.select { |id| allowed.include?(id) }
+      end.drop(page.offset).take(page.limit + 1).force
 
-      offset += size
-      size = [size * 2, 5000].min
+      if visible.size > page.limit || ids.size < size
+        page.finalize(visible.size)
+        return Repository.visible_in_order(visible.take(page.limit))
+      end
+
+      raise ClickhouseClient::Error, "Too many hidden dependent repositories" if size >= MAX_CANDIDATES
+      size = [size * 2, MAX_CANDIDATES].min
     end
-    page.finalize(visible.size)
-    Repository.visible_in_order(visible.take(page.limit))
   end
 
   def ordered_ids(sort, order, size, offset)

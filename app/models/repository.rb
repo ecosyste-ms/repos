@@ -50,16 +50,17 @@ class Repository < ApplicationRecord
   scope :has_scorecard, -> { joins(:scorecard) }
 
   def self.visible_for_listing
+    owner_sql = "coalesce(repositories.owner, split_part(repositories.full_name, '/', 1))"
     scope = joins(:host).where(private: false)
       .where("repositories.status IS DISTINCT FROM 'Removed'")
-      .where("repositories.full_name ~ '[^[:space:]]' AND repositories.owner ~ '[^[:space:]]'")
+      .where("repositories.full_name ~ '[^[:space:]]' AND #{owner_sql} ~ '[^[:space:]]'")
     blocked = blocked_topics
     scope = scope.where("NOT coalesce(repositories.topics && ARRAY[?]::varchar[], false)", blocked) if blocked.any?
     scope.where(<<~SQL)
       NOT EXISTS (
         SELECT 1 FROM owners
         WHERE owners.host_id = repositories.host_id AND owners.hidden
-          AND lower(owners.login) = lower(repositories.owner)
+          AND lower(owners.login) = lower(#{owner_sql})
       )
     SQL
   end
