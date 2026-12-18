@@ -132,15 +132,27 @@ class RepositoryTest < ActiveSupport::TestCase
       assert_equal 'pkg:golang/github.com/gorilla/mux@v1.8.0', components['github.com/gorilla/mux'][:purl]
     end
 
-    should 'split the elm namespace from the package name in the purl' do
+    should 'split docker image names into namespace and name' do
       repository = create(:repository)
-      manifest = create(:manifest, repository: repository)
+      manifest = create(:manifest, repository: repository, filepath: 'Dockerfile')
       create(:dependency, repository: repository, manifest: manifest,
-             ecosystem: 'elm', package_name: 'elm/core', requirements: '1.0.0')
+             ecosystem: 'docker', package_name: 'library/nginx', requirements: '1.27')
 
-      component = repository.sbom[:components].find { |c| c[:name] == 'elm/core' }
+      component = repository.sbom[:components].find { |c| c[:name] == 'library/nginx' }
 
-      assert_equal 'pkg:elm/elm/core', component[:purl]
+      assert_equal 'pkg:docker/library/nginx', component[:purl]
+    end
+
+    should 'omit the purl for an ecosystem with no purl type' do
+      repository = create(:repository)
+      manifest = create(:manifest, repository: repository, filepath: 'Cartfile')
+      create(:dependency, repository: repository, manifest: manifest,
+             ecosystem: 'carthage', package_name: 'Alamofire/Alamofire', requirements: '~> 5.0')
+
+      component = repository.sbom[:components].find { |c| c[:name] == 'Alamofire/Alamofire' }
+
+      assert_not_nil component
+      assert_not_includes component.keys, :purl
     end
   end
 
