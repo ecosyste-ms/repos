@@ -19,16 +19,17 @@ class Api::V1::UsageController < Api::V1::ApplicationController
   end
 
   def dependent_repositories
+    @usage = find_or_create_usage!
     load_clickhouse_dependents if clickhouse_dependents?
+    source = @repositories ? "clickhouse" : "postgres"
     unless @repositories
-      @usage = find_or_create_usage!
       @pagy, @repositories = pagy_countless(dependent_repository_scope)
     end
 
     fresh_when @repositories, public: true
     if params.key?(:clickhouse) || @lookup_failed
       response.headers.delete("CDN-Cache-Control")
-      response.headers["X-Source"] = @usage ? "postgres" : "clickhouse"
+      response.headers["X-Source"] = source
       no_store
     end
   end
@@ -47,15 +48,9 @@ class Api::V1::UsageController < Api::V1::ApplicationController
       after_id: params[:after_id].presence, min_stars: params[:min_stars].presence,
       fork: boolean.cast(params[:fork].presence), archived: boolean.cast(params[:archived].presence),
       starred: params[:starred].present?)
-    ids = lookup.ids(sort: params[:sort].presence || "id", order: params[:order].presence || "asc",
-                     page: page.page, per_page: page.limit, lookahead: true)
-    if ids.empty? && !PackageUsage.exists?(ecosystem: params[:ecosystem], name: params[:name])
-      return
-    end
-
-    @pagy = page.finalize(ids.size)
-    @repositories = Repository.visible_in_order(ids.take(page.limit))
-  rescue ArgumentError
+    @repositories = lookup.visible_page(page, sort: params[:sort].presence || "id", order: params[:order].presence || "asc")
+    @pagy = page
+  rescue ClickhouseDependentRepositories::InvalidFilter
     # PostgreSQL applies the existing defaults for unsupported sort and filter values.
     nil
   rescue ClickhouseClient::Error, Faraday::Error, JSON::ParserError, KeyError => error
@@ -64,7 +59,7 @@ class Api::V1::UsageController < Api::V1::ApplicationController
   end
 
   def dependent_repository_scope
-    scope = @usage.repositories.includes(:host, :scorecard)
+    scope = @usage.repositories.visible_for_listing.preload(:host, :scorecard)
 
     scope = scope.order(*sanitize_orders(Repository.sortable_columns, default: 'id', default_order: 'asc', model: Repository))
 

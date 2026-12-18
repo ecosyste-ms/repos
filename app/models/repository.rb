@@ -49,19 +49,26 @@ class Repository < ApplicationRecord
   scope :with_metadata, -> { where("length(metadata::text) > 2") }
   scope :has_scorecard, -> { joins(:scorecard) }
 
-  def self.visible_in_order(page_ids, host_id: nil)
-    scope = Repository.where(id: page_ids, private: false).includes(:host, :scorecard)
-    scope = scope.where(host_id: host_id) if host_id
-    records = scope.where(<<~SQL).index_by(&:id)
+  def self.visible_for_listing
+    scope = joins(:host).where(private: false)
+      .where("repositories.status IS DISTINCT FROM 'Removed'")
+      .where("repositories.full_name ~ '[^[:space:]]' AND repositories.owner ~ '[^[:space:]]'")
+    blocked = blocked_topics
+    scope = scope.where("NOT coalesce(repositories.topics && ARRAY[?]::varchar[], false)", blocked) if blocked.any?
+    scope.where(<<~SQL)
       NOT EXISTS (
         SELECT 1 FROM owners
         WHERE owners.host_id = repositories.host_id AND owners.hidden
-          AND lower(owners.login) = lower(coalesce(repositories.owner, split_part(repositories.full_name, '/', 1)))
+          AND lower(owners.login) = lower(repositories.owner)
       )
     SQL
-    page_ids.filter_map { |id| records[id] }.select do |repo|
-      repo.host && repo.full_name.present? && repo.owner.present? && repo.status != "Removed" && !repo.has_blocked_topic?
-    end
+  end
+
+  def self.visible_in_order(page_ids, host_id: nil)
+    scope = visible_for_listing.where(id: page_ids).preload(:host, :scorecard)
+    scope = scope.where(host_id: host_id) if host_id
+    records = scope.index_by(&:id)
+    page_ids.filter_map { |id| records[id] }
   end
 
   def self.sortable_columns

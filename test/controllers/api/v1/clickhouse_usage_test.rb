@@ -17,7 +17,7 @@ class ClickhouseUsageTest < ActionDispatch::IntegrationTest
     WebMock.disable_net_connect!
   end
 
-  test "matches the PostgreSQL JSON and pagination with a filtered ClickHouse page" do
+  def setup_clickhouse
     url = ENV["CLICKHOUSE_TEST_URL"] || skip("set CLICKHOUSE_TEST_URL")
     WebMock.disable_net_connect!(allow: url)
     @admin = Faraday.new(url: url) { |http| http.response :raise_error }
@@ -33,6 +33,10 @@ class ClickhouseUsageTest < ActionDispatch::IntegrationTest
     end
     client = ClickhouseClient.new(url: url, database: @database, user: "default", password: "")
     ClickhouseClient.stubs(:from_env).returns(client)
+  end
+
+  test "matches the PostgreSQL JSON and pagination with a filtered ClickHouse page" do
+    setup_clickhouse
     filters = { sort: "full_name", order: "asc", per_page: 2, fork: "false", archived: "false",
                 starred: "true", min_stars: 5, after_id: @repos.first.id - 1 }
     get @url, params: filters
@@ -54,14 +58,70 @@ class ClickhouseUsageTest < ActionDispatch::IntegrationTest
 
     @repos.second.update_column(:private, true)
     get @url, params: filters
-    assert_equal [@repos.third.id], response.parsed_body.pluck("id")
+    assert_equal [@repos.third.id, @repos.first.id], response.parsed_body.pluck("id")
+    assert_not_includes response.headers["Link"].to_s, "next"
+    get @url, params: filters.merge(per_page: 1, page: 2)
+    assert_equal [@repos.first.id], response.parsed_body.pluck("id")
+    assert_not_includes response.headers["Link"].to_s, "next"
     get @url, params: filters.merge(min_stars: "011")
     assert_equal [], response.parsed_body
+  end
 
-    @admin.post("", "INSERT INTO #{@database}.dependent_repositories SELECT number + 10000000000, 'pypi', 'large', number, false, false, 10 FROM numbers(1001)")
-    lookup = ClickhouseDependentRepositories.new("pypi", "large", client: client)
-    assert_equal 1001, lookup.ids(per_page: 1000, lookahead: true).size
-    assert_equal [10000001000], lookup.ids(per_page: 1000, page: 2, lookahead: true)
+  test "a full page still has a next link at the maximum page size" do
+    setup_clickhouse
+    host_id = @repos.first.host_id
+    rows = 998.times.map do |i|
+      { host_id: host_id, full_name: "org/project#{i}", owner: "org", private: false,
+        created_at: Time.current, updated_at: Time.current }
+    end
+    ids = Repository.insert_all!(rows, returning: [:id]).rows.flatten.sort
+    values = ids.map { |id| "(#{id}, 'pypi', 'torch', 0, false, false, 0)" }.join(",")
+    @admin.post("", "INSERT INTO #{@database}.dependent_repositories VALUES #{values}")
+
+    get @url, params: { per_page: 1000, clickhouse: "true" }
+    assert_equal 1000, response.parsed_body.size
+    assert_includes response.headers["Link"], "next"
+    get @url, params: { per_page: 1000, page: 2, clickhouse: "true" }
+    assert_equal [ids.last], response.parsed_body.pluck("id")
+  end
+
+  test "both paths exclude hidden owners, private, removed and blocked repositories before pagination" do
+    create(:owner, host: @repos.first.host, login: "ORG", hidden: true)
+    @repos.second.update_column(:private, true)
+    @repos.third.update_column(:status, "Removed")
+    blocked = create(:repository, private: false, topics: ["blocked"])
+    visible = create(:repository, private: false)
+    @usage.repositories << [blocked, visible]
+    Repository.stubs(:blocked_topics).returns(["blocked"])
+    ids = (1000000..1000063).to_a + (@repos + [blocked, visible]).map(&:id)
+    client = Object.new
+    client.define_singleton_method(:query) do |_sql, params|
+      ids.drop(params.fetch(:offset)).take(params.fetch(:size)).map { |id| { "id" => id } }
+    end
+    ClickhouseClient.stubs(:from_env).returns(client)
+    %w[true false].each do |override|
+      get @url, params: { clickhouse: override, per_page: 1 }
+      assert_response :success
+      assert_equal [visible.id], response.parsed_body.pluck("id")
+      assert_not_includes response.headers["Link"].to_s, "next"
+    end
+  end
+
+  test "a differently cased ecosystem still requires an exact usage or dependency" do
+    ClickhouseClient.expects(:from_env).never
+    get api_v1_usage_dependent_repositories_url("PyPI", "torch"), params: { clickhouse: "true" }
+    assert_response :not_found
+  end
+
+  test "invalid ordering uses PostgreSQL but unexpected argument errors propagate" do
+    ClickhouseClient.stubs(:from_env).returns(Object.new)
+    get @url, params: { clickhouse: "true", sort: "invalid" }
+    assert_equal "postgres", response.headers["X-Source"]
+    assert_equal @repos.map(&:id), response.parsed_body.pluck("id")
+
+    ClickhouseClient.stubs(:from_env).raises(ArgumentError, "unexpected client error")
+    get @url, params: { clickhouse: "true" }
+    assert_response :internal_server_error
   end
 
   test "override uses PostgreSQL and failure falls back without caching" do
