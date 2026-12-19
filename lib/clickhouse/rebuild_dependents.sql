@@ -17,16 +17,21 @@ USE {scratch:Identifier};
 
 CREATE TABLE memberships
 ENGINE = MergeTree ORDER BY (repository_id, ecosystem, package_name) AS
-SELECT m.repository_id, lowerUTF8(d.ecosystem) AS ecosystem, d.package_name
+-- Each file type gets four bits (other, development, runtime, missing).
+-- Pair the two kinds before grouping so filters cannot match unrelated declarations.
+SELECT m.repository_id, lowerUTF8(d.ecosystem) AS ecosystem, d.package_name,
+       groupBitOr(bitShiftLeft(toUInt16(1), m.file_offset + d.kind_offset)) AS dependency_flags
 FROM (
     SELECT assumeNotNull(manifest_id) AS manifest_key, assumeNotNull(ecosystem) AS ecosystem,
-           assumeNotNull(package_name) AS package_name
+           assumeNotNull(package_name) AS package_name,
+           multiIf(kind = 'development', 1, kind = 'runtime', 2, empty(ifNull(kind, '')), 3, 0) AS kind_offset
     FROM dependencies FINAL
     WHERE _peerdb_is_deleted = 0 AND manifest_id IS NOT NULL
       AND notEmpty(ecosystem) AND notEmpty(package_name)
 ) AS d
 INNER JOIN (
-    SELECT id, assumeNotNull(repository_id) AS repository_id
+    SELECT id, assumeNotNull(repository_id) AS repository_id,
+           multiIf(kind = 'manifest', 0, kind = 'lockfile', 4, 8) AS file_offset
     FROM manifests FINAL
     WHERE _peerdb_is_deleted = 0 AND tag_id IS NULL AND repository_id IS NOT NULL
 ) AS m ON d.manifest_key = m.id
@@ -34,7 +39,7 @@ GROUP BY m.repository_id, lowerUTF8(d.ecosystem), d.package_name;
 
 CREATE TABLE catalog
 ENGINE = MergeTree ORDER BY id AS
-SELECT id, dense_rank() OVER (ORDER BY full_name) AS name_rank,
+SELECT id, assumeNotNull(host_id) AS host_id, dense_rank() OVER (ORDER BY full_name) AS name_rank,
        updated_at, created_at, last_synced_at, stargazers_count, forks_count, open_issues_count,
        subscribers_count, size, pushed_at, language, tags_count, fork, archived
 FROM repositories FINAL
@@ -43,7 +48,7 @@ WHERE _peerdb_is_deleted = 0 AND private = false AND ifNull(status, '') != 'Remo
 
 CREATE TABLE candidate
 ENGINE = MergeTree ORDER BY (ecosystem, package_name, id) AS
-SELECT m.ecosystem, m.package_name, r.*
+SELECT m.ecosystem, m.package_name, m.dependency_flags, r.*
 FROM memberships AS m
 INNER JOIN catalog AS r ON m.repository_id = r.id
 LIMIT 0;
@@ -52,7 +57,7 @@ ALTER TABLE candidate ADD PROJECTION package_counts
     (SELECT ecosystem, package_name, count() GROUP BY ecosystem, package_name);
 
 INSERT INTO candidate
-SELECT m.ecosystem, m.package_name, r.*
+SELECT m.ecosystem, m.package_name, m.dependency_flags, r.*
 FROM memberships AS m
 INNER JOIN catalog AS r ON m.repository_id = r.id;
 
