@@ -19,10 +19,10 @@ class Api::V1::UsageController < Api::V1::ApplicationController
   end
 
   def dependent_repositories
-    @usage = find_or_create_usage!
     load_clickhouse_dependents if clickhouse_dependents?
     source = @repositories ? "clickhouse" : "postgres"
     unless @repositories
+      @usage = find_or_create_usage!
       @pagy, @repositories = pagy_countless(dependent_repository_scope)
     end
 
@@ -41,7 +41,17 @@ class Api::V1::UsageController < Api::V1::ApplicationController
     ecosystems.include?("*") || ecosystems.include?(params[:ecosystem].downcase)
   end
 
+  def verify_usage_exists!
+    return if PackageUsage.exists?(ecosystem: params[:ecosystem], name: params[:name])
+    return if Dependency.exists?(ecosystem: params[:ecosystem], package_name: params[:name])
+
+    raise ActiveRecord::RecordNotFound
+  end
+
   def load_clickhouse_dependents
+    # ClickHouse folds ecosystem names, but the API requires an exact match.
+    mixed_case = params[:ecosystem] != params[:ecosystem].downcase
+    verify_usage_exists! if mixed_case
     page = Pagy::Countless.new(page: pagy_get_page({}), limit: pagy_get_limit({}))
     boolean = ActiveModel::Type::Boolean.new
     lookup = ClickhouseDependentRepositories.new(params[:ecosystem], params[:name],
@@ -49,6 +59,7 @@ class Api::V1::UsageController < Api::V1::ApplicationController
       fork: boolean.cast(params[:fork].presence), archived: boolean.cast(params[:archived].presence),
       starred: params[:starred].present?)
     @repositories = lookup.visible_page(page, sort: params[:sort].presence || "id", order: params[:order].presence || "asc")
+    verify_usage_exists! if @repositories.empty? && !mixed_case
     @pagy = page
   rescue ClickhouseDependentRepositories::InvalidFilter
     # PostgreSQL applies the existing defaults for unsupported sort and filter values.
