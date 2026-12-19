@@ -36,6 +36,36 @@ class ClickhouseUsageTest < ActionDispatch::IntegrationTest
     client
   end
 
+  test "a visible ClickHouse page needs no usage or dependency lookup for an unseen package" do
+    setup_clickhouse
+    @usage.destroy!
+    create(:dependency, ecosystem: "pypi", package_name: "torch")
+    PackageUsage.any_instance.expects(:sync).never
+
+    assert_no_queries_match(/FROM "(package_usages|dependencies)"/) do
+      get @url, params: { clickhouse: "true" }
+    end
+    assert_response :success
+    assert_equal "clickhouse", response.headers["X-Source"]
+    assert_equal @repos.map(&:id), response.parsed_body.pluck("id")
+    assert_empty PackageUsage.all
+  end
+
+  test "empty ClickHouse pages distinguish known dependencies from missing packages without syncing" do
+    setup_clickhouse
+    @usage.destroy!
+    create(:dependency, ecosystem: "pypi", package_name: "torch")
+    PackageUsage.any_instance.expects(:sync).never
+    ENV["CLICKHOUSE_DEPENDENT_REPOSITORIES"] = "pypi"
+
+    get @url, params: { min_stars: 11 }
+    assert_response :success
+    assert_equal [], response.parsed_body
+    assert_empty PackageUsage.all
+    get api_v1_usage_dependent_repositories_url("pypi", "missing")
+    assert_response :not_found
+  end
+
   test "matches the PostgreSQL JSON and pagination with a filtered ClickHouse page" do
     setup_clickhouse
     filters = { sort: "full_name", order: "asc", per_page: 2, fork: "false", archived: "false",
@@ -173,5 +203,17 @@ class ClickhouseUsageTest < ActionDispatch::IntegrationTest
     assert_equal @repos.map(&:id), response.parsed_body.pluck("id")
     assert_includes response.headers["Cache-Control"], "no-store"
     assert_nil response.headers["CDN-Cache-Control"]
+  end
+
+  test "ClickHouse failure still creates and syncs a missing usage on the PostgreSQL path" do
+    @usage.destroy!
+    create(:dependency, ecosystem: "pypi", package_name: "torch")
+    ClickhouseClient.stubs(:from_env).raises(ClickhouseClient::Error)
+    PackageUsage.any_instance.expects(:sync).once
+
+    get @url, params: { clickhouse: "true" }
+    assert_response :success
+    assert_equal "postgres", response.headers["X-Source"]
+    assert PackageUsage.exists?(ecosystem: "pypi", name: "torch")
   end
 end
