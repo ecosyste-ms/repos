@@ -22,12 +22,13 @@ class ClickhouseDependentRepositoriesTest < ActiveSupport::TestCase
         _peerdb_is_deleted UInt8, _peerdb_version UInt64
       ) ENGINE = ReplacingMergeTree(_peerdb_version) ORDER BY id;
       CREATE TABLE manifests (
-        id Int64, repository_id Nullable(Int32), tag_id Nullable(Int32),
+        id Int64, repository_id Nullable(Int32), tag_id Nullable(Int32), kind Nullable(String),
         _peerdb_is_deleted UInt8, _peerdb_version UInt64
       ) ENGINE = ReplacingMergeTree(_peerdb_version) ORDER BY id;
       CREATE TABLE dependencies (
         id Int64, manifest_id Nullable(Int32), repository_id Nullable(Int32), ecosystem Nullable(String),
-        package_name Nullable(String), direct Nullable(Bool), _peerdb_is_deleted UInt8, _peerdb_version UInt64
+        package_name Nullable(String), direct Nullable(Bool), kind Nullable(String),
+        _peerdb_is_deleted UInt8, _peerdb_version UInt64
       ) ENGINE = ReplacingMergeTree(_peerdb_version) ORDER BY id
     SQL
     execute(<<~SQL)
@@ -100,6 +101,33 @@ class ClickhouseDependentRepositoriesTest < ActiveSupport::TestCase
     assert_equal [2], dependents(min_stars: 10).ids
     assert_raises(ArgumentError) { dependents.ids(sort: "id; SELECT 1") }
     assert_raises(ArgumentError) { dependents.ids(order: "asc; SELECT 1") }
+  end
+
+  test "host and declaration filters match the same observation across rebuilds" do
+    execute(<<~SQL)
+      INSERT INTO repositories (id, host_id, full_name) VALUES (6, 42, 'org/six');
+      INSERT INTO manifests (id, repository_id, kind, tag_id) VALUES
+        (20, 6, 'manifest', NULL), (21, 6, 'lockfile', NULL), (22, 6, 'manifest', 7);
+      INSERT INTO dependencies (id, manifest_id, ecosystem, package_name, kind) VALUES
+        (20, 20, 'rubygems', 'activesupport', 'runtime'),
+        (21, 21, 'rubygems', 'activesupport', 'development'),
+        (22, 22, 'rubygems', 'activesupport', 'development'),
+        (23, 20, 'rubygems', 'activesupport', 'runtime')
+    SQL
+    rebuild
+    query = <<~SQL
+      SELECT id, bitTest(dependency_flags, 2) AS manifest_runtime,
+             bitTest(dependency_flags, 1) AS manifest_development,
+             bitTest(dependency_flags, 5) AS lockfile_development
+      FROM dependent_repositories
+      WHERE ecosystem = 'rubygems' AND package_name = 'activesupport' AND host_id = 42
+    SQL
+    fields = %w[id manifest_runtime manifest_development lockfile_development]
+    assert_equal [[6, 1, 0, 1]], @client.query(query).pluck(*fields)
+
+    execute("INSERT INTO #{@mirror}.dependencies (id, _peerdb_is_deleted, _peerdb_version) VALUES (21, 1, 2)")
+    rebuild
+    assert_equal [[6, 1, 0, 0]], @client.query(query).pluck(*fields)
   end
 
   test "refuses to overwrite a scratch database left by another build" do
