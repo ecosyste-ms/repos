@@ -1,6 +1,8 @@
 -- Run with clickhouse-client --database repos_peerdb --param_scratch=repos_scratch --param_serving=repos --multiquery.
 -- Use a dedicated empty scratch database outside the app's grants.
 SET max_threads = 6, max_memory_usage = 32000000000,
+    max_bytes_ratio_before_external_sort = 0,
+    max_bytes_ratio_before_external_group_by = 0,
     max_bytes_before_external_sort = 2000000000,
     max_bytes_before_external_group_by = 2000000000,
     join_algorithm = 'full_sorting_merge', optimize_move_to_prewhere_if_final = 0;
