@@ -1,6 +1,11 @@
 require "test_helper"
 
 class ClickhouseDependentRepositoriesTest < ActiveSupport::TestCase
+  STAGES = %w[1_clones 2_edges 3_memberships 4_publish].to_h do |stage|
+    [stage, Rails.root.join("lib/clickhouse/rebuild_dependents", "#{stage}.sql").read]
+  end
+  REVISION = Digest::SHA256.hexdigest(STAGES.values.join)
+
   setup do
     skip "set CLICKHOUSE_TEST_URL to run the integration test" unless ENV["CLICKHOUSE_TEST_URL"]
     url = ENV.fetch("CLICKHOUSE_TEST_URL")
@@ -61,20 +66,73 @@ class ClickhouseDependentRepositoriesTest < ActiveSupport::TestCase
     WebMock.disable_net_connect!
   end
 
-  def execute(statements)
+  def execute(statements, revision: REVISION, serving: @serving)
     statements.split(";").each do |sql|
       next if sql.blank?
 
       @admin.post do |request|
-        request.params.update(session_id: @session, param_scratch: @scratch, param_serving: @serving)
+        request.params.update(session_id: @session, param_scratch: @scratch, param_serving: serving, param_revision: revision)
         request.body = sql
       end
     end
   end
 
-  def rebuild
+  def run_stage(name, **params)
+    @session = SecureRandom.hex(8)
     execute("USE #{@mirror}")
-    execute(Rails.root.join("lib/clickhouse/rebuild_dependents.sql").read)
+    execute(STAGES.fetch(name), **params)
+  end
+
+  def rebuild
+    STAGES.each_key { |name| run_stage(name) }
+  end
+
+  test "resuming uses the original edges and cleans up interrupted work" do
+    run_stage("1_clones")
+    execute("CREATE TABLE #{@scratch}.edges_building (id Int64) ENGINE=Memory")
+    run_stage("2_edges")
+    execute("TRUNCATE TABLE #{@mirror}.dependencies")
+    execute("CREATE TABLE #{@scratch}.memberships_building (id Int64) ENGINE=Memory")
+    run_stage("3_memberships")
+    execute("CREATE TABLE #{@scratch}.edges (id Int64) ENGINE=Memory")
+    run_stage("4_publish")
+    assert_equal [1, 2, 3], dependents.ids
+    assert_empty @client.query("SELECT name FROM system.tables WHERE database = '#{@scratch}'")
+  end
+
+  test "rejects a changed revision, serving database or clone before resuming" do
+    run_stage("1_clones")
+    assert_build_mismatch("2_edges", revision: "different")
+    assert_build_mismatch("2_edges", serving: @mirror)
+    run_stage("2_edges")
+    execute("DROP TABLE #{@scratch}.manifests; CREATE TABLE #{@scratch}.manifests CLONE AS #{@mirror}.manifests")
+    assert_build_mismatch("3_memberships")
+  end
+
+  test "refuses to discard the old generation after an interrupted exchange" do
+    rebuild
+    run_stage("1_clones")
+    run_stage("2_edges")
+    run_stage("3_memberships")
+    execute("CREATE TABLE #{@scratch}.candidate AS #{@serving}.dependent_repositories")
+    execute("EXCHANGE TABLES #{@serving}.dependent_repositories AND #{@scratch}.candidate")
+    assert_build_mismatch("4_publish")
+    assert_equal 0, dependents.count
+    assert_not_empty @client.query("SELECT id FROM #{@scratch}.candidate LIMIT 1")
+  end
+
+  test "refuses to retry first publication after creating the placeholder" do
+    run_stage("1_clones")
+    run_stage("2_edges")
+    run_stage("3_memberships")
+    execute("CREATE TABLE #{@serving}.dependent_repositories (id Int64) ENGINE=MergeTree ORDER BY id")
+    assert_build_mismatch("4_publish")
+    assert_not_empty @client.query("SELECT repository_id FROM #{@scratch}.memberships LIMIT 1")
+  end
+
+  def assert_build_mismatch(stage, **params)
+    error = assert_raises(Faraday::Error) { run_stage(stage, **params) }
+    assert_includes error.response_body, "Scratch tables do not match this build"
   end
 
   def dependents(name = "torch", **filters)

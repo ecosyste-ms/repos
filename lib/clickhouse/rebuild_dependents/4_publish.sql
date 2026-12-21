@@ -1,0 +1,63 @@
+-- Stage 4 of 4: build the candidate, validate it, publish and clean up.
+-- If this stage fails, check whether EXCHANGE TABLES ran before retrying.
+SET max_threads = 6, max_memory_usage = 80000000000,
+    max_bytes_ratio_before_external_sort = 0, max_bytes_ratio_before_external_group_by = 0,
+    max_bytes_before_external_sort = 8000000000, max_bytes_before_external_group_by = 40000000000,
+    aggregation_memory_efficient_merge_threads = 1, temporary_files_buffer_size = 65536,
+    join_algorithm = 'full_sorting_merge', optimize_move_to_prewhere_if_final = 0;
+
+SELECT throwIf(count() != 1, 'Scratch tables do not match this build')
+FROM {scratch:Identifier}.build
+WHERE revision = {revision:String} AND serving_database = {serving:String}
+  AND dependencies = (SELECT uuid FROM system.tables WHERE database = {scratch:String} AND name = 'dependencies')
+  AND manifests = (SELECT uuid FROM system.tables WHERE database = {scratch:String} AND name = 'manifests')
+  AND repositories = (SELECT uuid FROM system.tables WHERE database = {scratch:String} AND name = 'repositories')
+  AND serving = (SELECT if(count() = 0, toUUID('00000000-0000-0000-0000-000000000000'), any(uuid)) FROM system.tables
+                 WHERE database = {serving:String} AND name = 'dependent_repositories');
+
+USE {scratch:Identifier};
+DROP TABLE IF EXISTS edges;
+DROP TABLE IF EXISTS catalog;
+DROP TABLE IF EXISTS candidate;
+
+CREATE TABLE catalog
+ENGINE = MergeTree ORDER BY id AS
+SELECT id, assumeNotNull(host_id) AS host_id, dense_rank() OVER (ORDER BY full_name) AS name_rank,
+       updated_at, created_at, last_synced_at, stargazers_count, forks_count, open_issues_count,
+       subscribers_count, size, pushed_at, language, tags_count, fork, archived
+FROM repositories FINAL
+WHERE _peerdb_is_deleted = 0 AND private = false AND ifNull(status, '') != 'Removed'
+  AND host_id IS NOT NULL AND notEmpty(full_name);
+
+CREATE TABLE candidate
+ENGINE = MergeTree ORDER BY (ecosystem, package_name, id) AS
+SELECT m.ecosystem, m.package_name, m.dependency_flags, r.*
+FROM memberships AS m
+INNER JOIN catalog AS r ON m.repository_id = r.id
+LIMIT 0;
+
+ALTER TABLE candidate ADD PROJECTION package_counts
+    (SELECT ecosystem, package_name, count() GROUP BY ecosystem, package_name);
+
+INSERT INTO candidate
+SELECT m.ecosystem, m.package_name, m.dependency_flags, r.*
+FROM memberships AS m
+INNER JOIN catalog AS r ON m.repository_id = r.id;
+
+SELECT throwIf(count() = 0, 'Empty dependent repository rebuild') FROM candidate;
+
+SELECT throwIf(sum(n) != (SELECT count() FROM candidate), 'Dependent repository counts disagree')
+FROM (SELECT ecosystem, package_name, count() AS n FROM candidate GROUP BY ecosystem, package_name)
+SETTINGS force_optimize_projection = 1;
+
+CREATE TABLE IF NOT EXISTS {serving:Identifier}.dependent_repositories AS candidate;
+EXCHANGE TABLES {serving:Identifier}.dependent_repositories AND candidate;
+DROP TABLE IF EXISTS {serving:Identifier}.dependent_repositories_previous;
+RENAME TABLE candidate TO {serving:Identifier}.dependent_repositories_previous;
+
+DROP TABLE {scratch:Identifier}.memberships;
+DROP TABLE {scratch:Identifier}.catalog;
+DROP TABLE {scratch:Identifier}.dependencies;
+DROP TABLE {scratch:Identifier}.manifests;
+DROP TABLE {scratch:Identifier}.repositories;
+DROP TABLE {scratch:Identifier}.build;
