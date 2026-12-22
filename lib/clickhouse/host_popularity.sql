@@ -1,6 +1,9 @@
--- clickhouse-client --readonly=1 --max_threads=4 --optimize_move_to_prewhere_if_final=0
+-- clickhouse-client --readonly=1 --max_threads=4 --optimize_move_to_prewhere_if_final=0 \
 --   --param_source=repos_peerdb --param_min_host=500 < lib/clickhouse/host_popularity.sql
--- Only starred repositories participate. A missing bucket has no percentile.
+-- Use the dependents catalog's visibility rules and only positive star counts.
+-- Small hosts share a pool with every host of the same kind, including large ones.
+-- top_percent counts the percentage strictly above a bucket. Use top_percent < 1
+-- to include the entire tie at the cutoff. A missing bucket has no percentile.
 WITH buckets AS (
     SELECT assumeNotNull(r.host_id) AS host_id, lowerUTF8(assumeNotNull(h.kind)) AS kind,
            assumeNotNull(r.stargazers_count) AS stars, count() AS repositories
