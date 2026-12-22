@@ -23,7 +23,7 @@ DROP TABLE IF EXISTS candidate;
 CREATE TABLE catalog
 ENGINE = MergeTree ORDER BY id AS
 SELECT id, assumeNotNull(host_id) AS host_id, dense_rank() OVER (ORDER BY full_name) AS name_rank,
-       updated_at, created_at, last_synced_at, stargazers_count, forks_count, open_issues_count,
+       updated_at, created_at, stargazers_count, forks_count, open_issues_count,
        subscribers_count, size, pushed_at, language, tags_count, fork, archived
 FROM repositories FINAL
 WHERE _peerdb_is_deleted = 0 AND private = false AND ifNull(status, '') != 'Removed'

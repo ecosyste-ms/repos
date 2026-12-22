@@ -76,17 +76,16 @@ class ClickhouseDependentRepositories
   def ordering(sort, order)
     fields = sort.to_s.split(",")
     directions = order.to_s.downcase.split(",")
-    raise InvalidFilter, "invalid ordering" if fields.empty? || fields.size != directions.size
+    allowed = Repository.dependent_sortable_columns
+    pairs = fields.zip(directions).select do |field, direction|
+      allowed.key?(field) && %w[asc desc].include?(direction)
+    end
+    pairs << ["id", "asc"] unless pairs.assoc("id")
 
-    clauses = fields.zip(directions).map do |field, direction|
-      raise InvalidFilter, "invalid sort" unless Repository.sortable_columns.key?(field)
-      raise InvalidFilter, "invalid direction" unless %w[asc desc].include?(direction)
-
+    pairs.map do |field, direction|
       column = field == "full_name" ? "name_rank" : field
       "#{column} #{direction.upcase} NULLS LAST"
-    end
-    clauses << "id ASC" unless fields.include?("id")
-    clauses.join(", ")
+    end.join(", ")
   end
 
   def query(fields, suffix = "", params = {})

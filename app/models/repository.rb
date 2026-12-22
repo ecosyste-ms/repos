@@ -90,6 +90,10 @@ class Repository < ApplicationRecord
     }
   end
 
+  def self.dependent_sortable_columns
+    sortable_columns.except('last_synced_at')
+  end
+
   def self.host_sortable_columns
     {
       'full_name' => 'lower(repositories.full_name)',

@@ -62,7 +62,7 @@ class Api::V1::UsageController < Api::V1::ApplicationController
     verify_usage_exists! if @repositories.empty? && !mixed_case
     @pagy = page
   rescue ClickhouseDependentRepositories::InvalidFilter
-    # PostgreSQL applies the existing defaults for unsupported sort and filter values.
+    # PostgreSQL applies the existing defaults for unsupported filter values.
     nil
   rescue ClickhouseClient::Error, Faraday::Error, JSON::ParserError, KeyError => error
     Rails.error.report(error, handled: true)
@@ -72,7 +72,7 @@ class Api::V1::UsageController < Api::V1::ApplicationController
   def dependent_repository_scope
     scope = @usage.repositories.visible_for_listing.preload(:host, :scorecard)
 
-    scope = scope.order(*sanitize_orders(Repository.sortable_columns, default: 'id', default_order: 'asc', model: Repository))
+    scope = scope.order(*sanitize_orders(Repository.dependent_sortable_columns, default: 'id', default_order: 'asc', model: Repository))
 
     if params[:after_id].present?
       scope = scope.where('repositories.id > ?', params[:after_id])

@@ -181,12 +181,29 @@ class ClickhouseUsageTest < ActionDispatch::IntegrationTest
     assert_response :not_found
   end
 
-  test "invalid ordering uses PostgreSQL but unexpected argument errors propagate" do
-    ClickhouseClient.stubs(:from_env).returns(Object.new)
-    get @url, params: { clickhouse: "true", sort: "invalid" }
-    assert_equal "postgres", response.headers["X-Source"]
-    assert_equal @repos.map(&:id), response.parsed_body.pluck("id")
+  test "unsupported sorts keep ClickHouse membership and default to ascending id" do
+    setup_clickhouse
+    @usage.repositories.delete(@repos.last)
 
+    %w[last_synced_at invalid].each do |field|
+      get @url, params: { clickhouse: "true", sort: field, order: "desc" }
+      assert_response :success
+      assert_equal "clickhouse", response.headers["X-Source"]
+      assert_equal @repos.map(&:id), response.parsed_body.pluck("id")
+    end
+  end
+
+  test "mixed sorts preserve valid fields and their matching directions on both sources" do
+    setup_clickhouse
+    %w[true false].each do |override|
+      get @url, params: { clickhouse: override, sort: "last_synced_at,id,full_name,size", order: "asc,bad,desc" }
+      assert_response :success
+      assert_equal (override == "true" ? "clickhouse" : "postgres"), response.headers["X-Source"]
+      assert_equal %w[org/z org/b org/a], response.parsed_body.pluck("full_name")
+    end
+  end
+
+  test "unexpected argument errors propagate" do
     ClickhouseClient.stubs(:from_env).raises(ArgumentError, "unexpected client error")
     get @url, params: { clickhouse: "true" }
     assert_response :internal_server_error
