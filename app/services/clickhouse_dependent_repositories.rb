@@ -79,7 +79,7 @@ class ClickhouseDependentRepositories
     raise InvalidFilter, "invalid ordering" if fields.empty? || fields.size != directions.size
 
     clauses = fields.zip(directions).map do |field, direction|
-      raise InvalidFilter, "invalid sort" unless Repository.sortable_columns.key?(field)
+      raise InvalidFilter, "invalid sort" unless Repository.dependent_sortable_columns.key?(field)
       raise InvalidFilter, "invalid direction" unless %w[asc desc].include?(direction)
 
       column = field == "full_name" ? "name_rank" : field

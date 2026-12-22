@@ -138,6 +138,18 @@ class ApiV1UsageControllerTest < ActionDispatch::IntegrationTest
     assert_response :bad_request
   end
 
+  test "dependent repositories return last_synced_at but ignore it for sorting" do
+    usage = create(:package_usage, ecosystem: 'npm', name: 'lodash')
+    older = create(:repository, private: false, last_synced_at: 2.days.ago)
+    newer = create(:repository, private: false, last_synced_at: 1.day.ago)
+    usage.repositories << [newer, older]
+
+    get api_v1_usage_dependent_repositories_url('npm', 'lodash'), params: { sort: 'last_synced_at', order: 'desc' }
+    assert_response :success
+    assert_equal [older.id, newer.id], response.parsed_body.pluck('id')
+    assert_equal older.last_synced_at.as_json, response.parsed_body.first.fetch('last_synced_at')
+  end
+
   test "invalid dependent repository sort falls back to id ascending" do
     usage = create(:package_usage, ecosystem: 'npm', name: 'lodash')
     repositories = create_list(:repository, 2, private: false)
