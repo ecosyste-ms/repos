@@ -62,7 +62,7 @@ class Api::V1::UsageController < Api::V1::ApplicationController
     verify_usage_exists! if @repositories.empty? && !mixed_case
     @pagy = page
   rescue ClickhouseDependentRepositories::InvalidFilter
-    # PostgreSQL applies the existing defaults for unsupported sort and filter values.
+    # PostgreSQL applies the existing defaults for unsupported filter values.
     nil
   rescue ClickhouseClient::Error, Faraday::Error, JSON::ParserError, KeyError => error
     Rails.error.report(error, handled: true)

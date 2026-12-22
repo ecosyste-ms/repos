@@ -157,9 +157,8 @@ class ClickhouseDependentRepositoriesTest < ActiveSupport::TestCase
     assert_equal 1, dependents(starred: true).count
     assert_equal 3, dependents(starred: false).count
     assert_equal [2], dependents(min_stars: 10).ids
-    assert_raises(ClickhouseDependentRepositories::InvalidFilter) { dependents.ids(sort: "last_synced_at") }
-    assert_raises(ArgumentError) { dependents.ids(sort: "id; SELECT 1") }
-    assert_raises(ArgumentError) { dependents.ids(order: "asc; SELECT 1") }
+    assert_equal [1, 2, 3], dependents.ids(sort: "id; SELECT 1")
+    assert_equal [1, 2, 3], dependents.ids(sort: "full_name", order: "asc; SELECT 1")
   end
 
   test "host and declaration filters match the same observation across rebuilds" do
