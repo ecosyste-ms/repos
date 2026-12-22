@@ -18,8 +18,10 @@ DROP TABLE IF EXISTS edges_building;
 
 -- Each file type gets four bits (other, development, runtime, missing).
 -- Pair the two kinds before grouping so filters cannot match unrelated declarations.
+-- The table is read once and dropped, so merges into parts above 8 GiB are wasted writes.
 CREATE TABLE edges_building
-ENGINE = MergeTree ORDER BY (repository_id, ecosystem, package_name) AS
+ENGINE = MergeTree ORDER BY (repository_id, ecosystem, package_name)
+SETTINGS max_bytes_to_merge_at_max_space_in_pool = 8589934592 AS
 SELECT m.repository_id, lowerUTF8(d.ecosystem) AS ecosystem, d.package_name,
        bitShiftLeft(toUInt16(1), m.file_offset + d.kind_offset) AS flag
 FROM (
