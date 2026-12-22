@@ -39,10 +39,12 @@ LIMIT 0;
 ALTER TABLE candidate ADD PROJECTION package_counts
     (SELECT ecosystem, package_name, count() GROUP BY ecosystem, package_name);
 
+-- Larger blocks write about 30 times fewer parts for the serving table to merge.
 INSERT INTO candidate
 SELECT m.ecosystem, m.package_name, m.dependency_flags, r.*
 FROM memberships AS m
-INNER JOIN catalog AS r ON m.repository_id = r.id;
+INNER JOIN catalog AS r ON m.repository_id = r.id
+SETTINGS min_insert_block_size_rows = 32000000, min_insert_block_size_bytes = 4000000000;
 
 SELECT throwIf(count() = 0, 'Empty dependent repository rebuild') FROM candidate;
 
