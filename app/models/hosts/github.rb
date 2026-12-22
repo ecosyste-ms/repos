@@ -210,9 +210,10 @@ module Hosts
 
       # Get existing release UUIDs in one query
       release_uuids = releases.map { |release| release[:uuid].to_s }
-      existing_rows = repository.releases.where(uuid: release_uuids).pluck(:uuid, :immutable, :tag_id)
-      existing_releases = existing_rows.to_h { |uuid, immutable, _tag_id| [uuid, immutable] }
-      unlinked_uuids = existing_rows.select { |_uuid, _immutable, tag_id| tag_id.nil? }.map(&:first).to_set
+      existing_rows = repository.releases.where(uuid: release_uuids).pluck(:uuid, :immutable, :tag_id, :assets)
+      existing_releases = existing_rows.to_h { |uuid, immutable, _tag_id, _assets| [uuid, immutable] }
+      existing_assets = existing_rows.to_h { |uuid, _immutable, _tag_id, assets| [uuid, assets] }
+      unlinked_uuids = existing_rows.select { |_uuid, _immutable, tag_id, _assets| tag_id.nil? }.map(&:first).to_set
 
       # Refresh immutability when the stored value differs from GitHub
       changed_releases = releases.select do |release|
@@ -224,6 +225,22 @@ module Hosts
         uuids = grouped_releases.map { |release| release[:uuid].to_s }
         repository.releases.where(uuid: uuids).update_all(
           immutable: immutable,
+          last_synced_at: now,
+          updated_at: now
+        )
+      end
+
+      # Refresh assets (including download counts) on existing releases,
+      # skipping rows whose stored assets already match the fetched list
+      releases.each do |release|
+        uuid = release[:uuid].to_s
+        next unless existing_assets.key?(uuid) && !release[:assets].nil?
+
+        fetched_assets = JSON.parse(release[:assets].to_json)
+        next if fetched_assets == existing_assets[uuid]
+
+        repository.releases.where(uuid: uuid).update_all(
+          assets: fetched_assets,
           last_synced_at: now,
           updated_at: now
         )
