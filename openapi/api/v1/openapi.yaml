@@ -139,6 +139,7 @@ paths:
     get:
       summary: "Get package usage ecosystems"
       operationId: "usage"
+      description: Ecosystems ordered by the number of packages with dependent repositories in the weekly snapshot.
       responses:
         200:
           description: OK
@@ -148,11 +149,21 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/Ecosystem'
+        503:
+          description: Usage rankings are unavailable
   /usage/{ecosystem}:
     get:
       summary: "Get package usage for an ecosystem"
       operationId: "usageEcosystem"
+      description: Packages with at least one dependent repository in the weekly snapshot. Equal counts are ordered by package name. Use the Total-Pages header to browse beyond page 100.
       parameters:
+        - name: sort
+          in: query
+          description: Sort by descending dependent repository count or ascending package name.
+          schema:
+            type: string
+            enum: [dependents, name]
+            default: dependents
         - name: ecosystem
           in: path
           description: "The ecosystem to get usage for"
@@ -174,16 +185,30 @@ paths:
       responses:
         200:
           description: OK
+          headers:
+            Total-Count:
+              description: Number of packages in the ecosystem
+              schema:
+                type: integer
+            Total-Pages:
+              description: Number of pages at the requested page size
+              schema:
+                type: integer
           content:
             application/json:
               schema:
                 type: array
                 items:
                   $ref: '#/components/schemas/PackageUsage'
+        400:
+          description: Invalid sort or pagination parameters
+        503:
+          description: Usage rankings are unavailable
   /usage/{ecosystem}/{package}:
     get:
       summary: "Get package usage for a package"
       operationId: "usagePackage"
+      description: The dependent repository count comes from the same weekly snapshot as the ecosystem list.
       parameters:
         - name: ecosystem
           in: path
@@ -204,6 +229,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PackageUsage'
+        404:
+          description: No dependent repositories for this package in the snapshot
+        503:
+          description: Usage rankings are unavailable
   /usage/{ecosystem}/{package}/dependencies:
     get:
       summary: "Get dependencies for a package"

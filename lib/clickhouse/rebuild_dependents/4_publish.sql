@@ -19,6 +19,7 @@ USE {scratch:Identifier};
 DROP TABLE IF EXISTS edges;
 DROP TABLE IF EXISTS catalog;
 DROP TABLE IF EXISTS candidate;
+DROP TABLE IF EXISTS rankings;
 
 CREATE TABLE catalog
 ENGINE = MergeTree ORDER BY id AS
@@ -52,10 +53,33 @@ SELECT throwIf(sum(n) != (SELECT count() FROM candidate), 'Dependent repository 
 FROM (SELECT ecosystem, package_name, count() AS n FROM candidate GROUP BY ecosystem, package_name)
 SETTINGS force_optimize_projection = 1;
 
+CREATE TABLE rankings (
+    generation UUID, ecosystem String, package_name String, dependents_count UInt64,
+    popularity_rank UInt64, name_rank UInt64,
+    PROJECTION by_name (SELECT generation, ecosystem, package_name, dependents_count, name_rank
+                        ORDER BY ecosystem, name_rank),
+    PROJECTION ecosystem_counts (SELECT generation, ecosystem, count() GROUP BY generation, ecosystem)
+) ENGINE = MergeTree ORDER BY (ecosystem, popularity_rank);
+
+INSERT INTO rankings
+SELECT (SELECT uuid FROM system.tables WHERE database = {scratch:String} AND name = 'candidate'),
+       ecosystem, package_name, n,
+       row_number() OVER (PARTITION BY ecosystem ORDER BY n DESC, package_name),
+       row_number() OVER (PARTITION BY ecosystem ORDER BY package_name)
+FROM (SELECT ecosystem, package_name, count() AS n FROM candidate GROUP BY ecosystem, package_name)
+SETTINGS force_optimize_projection = 1, optimize_aggregation_in_order = 1;
+
+SELECT throwIf(sum(dependents_count) != (SELECT count() FROM candidate), 'Usage rankings disagree')
+FROM rankings;
+
 CREATE TABLE IF NOT EXISTS {serving:Identifier}.dependent_repositories AS candidate;
+CREATE TABLE IF NOT EXISTS {serving:Identifier}.usage_rankings AS rankings;
 EXCHANGE TABLES {serving:Identifier}.dependent_repositories AND candidate;
+EXCHANGE TABLES {serving:Identifier}.usage_rankings AND rankings;
 DROP TABLE IF EXISTS {serving:Identifier}.dependent_repositories_previous;
 RENAME TABLE candidate TO {serving:Identifier}.dependent_repositories_previous;
+DROP TABLE IF EXISTS {serving:Identifier}.usage_rankings_previous;
+RENAME TABLE rankings TO {serving:Identifier}.usage_rankings_previous;
 
 DROP TABLE {scratch:Identifier}.memberships;
 DROP TABLE {scratch:Identifier}.catalog;
