@@ -19,7 +19,25 @@ class Api::V1::UsageController < Api::V1::ApplicationController
   end
 
   def dependent_repositories
-    load_clickhouse_dependents if clickhouse_dependents?
+    filters = params.slice(:kind, :file_kind, :language, :host_name)
+    unless filters.values.all?(String)
+      return filter_error(:bad_request, "Expected string repository filters.")
+    end
+    if numeric_filter_overflow?
+      return filter_error(:bad_request, "after_id and min_stars must fit in signed 64-bit integers.")
+    end
+
+    filters = filters.compact_blank
+    if clickhouse_dependents?
+      load_clickhouse_dependents
+    elsif filters.present?
+      return filter_error(:bad_request, "These filters require ClickHouse to be enabled for this request.")
+    end
+
+    if filters.present? && !@repositories
+      return filter_error(:bad_request, "Invalid repository filters.") if @invalid_filter
+      return filter_error(:service_unavailable, "Repository filters are temporarily unavailable.")
+    end
     source = @repositories ? "clickhouse" : "postgres"
     unless @repositories
       @usage = find_or_create_usage!
@@ -32,6 +50,23 @@ class Api::V1::UsageController < Api::V1::ApplicationController
       response.headers["X-Source"] = source
       no_store
     end
+  end
+
+  def numeric_filter_overflow?
+    # ClickHouse wraps out-of-range Int64 parameters instead of rejecting them.
+    %i[after_id min_stars].any? do |key|
+      next if params[key].blank?
+
+      number = Integer(params[key].to_s, 10, exception: false)
+      number && !number.between?(-(2**63), 2**63 - 1)
+    end
+  end
+
+  def filter_error(status, message)
+    response.cache_control.clear
+    response.headers.delete("CDN-Cache-Control")
+    no_store
+    render json: { error: message }, status: status
   end
 
   def clickhouse_dependents?
@@ -54,16 +89,23 @@ class Api::V1::UsageController < Api::V1::ApplicationController
     verify_usage_exists! if mixed_case
     page = Pagy::Countless.new(page: pagy_get_page({}), limit: pagy_get_limit({}))
     boolean = ActiveModel::Type::Boolean.new
+    host = params[:host_name]&.strip.presence
+    host_id = Host.find_by_name(host)&.id if host
     lookup = ClickhouseDependentRepositories.new(params[:ecosystem], params[:name],
       after_id: params[:after_id].presence, min_stars: params[:min_stars].presence,
       fork: boolean.cast(params[:fork].presence), archived: boolean.cast(params[:archived].presence),
-      starred: params[:starred].present?)
-    @repositories = lookup.visible_page(page, sort: params[:sort].presence || "id", order: params[:order].presence || "asc")
+      starred: params[:starred].present?, language: params[:language]&.strip.presence, host_id: host_id,
+      kind: params[:kind].presence, file_kind: params[:file_kind].presence)
+    @repositories = if host && !host_id
+      page.finalize(0)
+      []
+    else
+      lookup.visible_page(page, sort: params[:sort].presence || "id", order: params[:order].presence || "asc")
+    end
     verify_usage_exists! if @repositories.empty? && !mixed_case
     @pagy = page
   rescue ClickhouseDependentRepositories::InvalidFilter
-    # PostgreSQL applies the existing defaults for unsupported filter values.
-    nil
+    @invalid_filter = true
   rescue ClickhouseClient::Error, Faraday::Error, JSON::ParserError, KeyError => error
     Rails.error.report(error, handled: true)
     @lookup_failed = true
