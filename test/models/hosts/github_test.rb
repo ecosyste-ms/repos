@@ -145,6 +145,41 @@ class Hosts::GithubTest < ActiveSupport::TestCase
       assert_equal unchanged_updated_at, unchanged_release.reload.updated_at
     end
 
+    should 'refresh asset download counts on existing releases without rewriting unchanged ones' do
+      release = create(
+        :release,
+        repository: @repository,
+        uuid: '1',
+        tag_name: 'v1.0.0',
+        immutable: false,
+        assets: [{ 'name' => 'app.zip', 'download_count' => 1 }]
+      )
+      unchanged_updated_at = 2.days.ago.change(usec: 0)
+      unchanged_release = create(
+        :release,
+        repository: @repository,
+        uuid: '2',
+        tag_name: 'v2.0.0',
+        immutable: false,
+        assets: [{ 'name' => 'app.zip', 'download_count' => 5, 'updated_at' => '2026-12-20T00:00:00.000Z' }],
+        updated_at: unchanged_updated_at
+      )
+
+      @github.stubs(:fetch_releases).with(@repository).returns([[
+        { uuid: 1, tag_name: 'v1.0.0', immutable: false, last_synced_at: Time.current,
+          assets: [{ 'name' => 'app.zip', 'download_count' => 42 }] },
+        { uuid: 2, tag_name: 'v2.0.0', immutable: false, last_synced_at: Time.current,
+          assets: [{ 'name' => 'app.zip', 'download_count' => 5,
+                     'updated_at' => Time.utc(2026, 12, 20) }.with_indifferent_access] }
+      ], true])
+
+      @github.download_releases(@repository)
+
+      assert_equal 2, @repository.releases.count
+      assert_equal 42, release.reload.assets.first['download_count']
+      assert_equal unchanged_updated_at, unchanged_release.reload.updated_at
+    end
+
     should 'delete releases GitHub no longer returns when the fetch is complete' do
       kept = create(:release, repository: @repository, uuid: '1', tag_name: 'v2', immutable: false)
       orphan = create(:release, repository: @repository, uuid: '99', tag_name: 'v2', immutable: nil)
