@@ -4,7 +4,8 @@ class ClickhouseDependentRepositories
   class InvalidFilter < ArgumentError; end
 
   def initialize(ecosystem, package_name, after_id: nil, fork: nil, archived: nil, starred: nil,
-                 min_stars: nil, client: ClickhouseClient.from_env)
+                 min_stars: nil, host_id: nil, language: nil, kind: nil, file_kind: nil,
+                 client: ClickhouseClient.from_env)
     @client = client
     @params = { ecosystem: ecosystem.downcase, package: package_name }
     @conditions = ["ecosystem = {ecosystem:String}", "package_name = {package:String}"]
@@ -19,6 +20,18 @@ class ClickhouseDependentRepositories
         @params[key] = value ? 1 : 0
       end
     end
+    if host_id
+      @conditions << "host_id = {host_id:Int32}"
+      @params[:host_id] = host_id
+    end
+    if language
+      @conditions << "lowerUTF8(language) = lowerUTF8({language:String})"
+      @params[:language] = language
+    end
+    if kind || file_kind
+      @conditions << "bitAnd(dependency_flags, {mask:UInt16}) != 0"
+      @params[:mask] = declaration_mask(kind, file_kind)
+    end
     if after_id
       @params[:after] = integer_filter(after_id)
       @conditions << "id > {after:Int64}"
@@ -27,6 +40,15 @@ class ClickhouseDependentRepositories
       @params[:stars] = integer_filter(min_stars)
       @conditions << "stargazers_count >= {stars:Int64}"
     end
+  end
+
+  def declaration_mask(kind, file_kind)
+    # Each file type has four bits for other, development, runtime and missing.
+    kinds = { nil => 0xfff, "development" => 0x222, "runtime" => 0x444 }
+    files = { nil => 0xfff, "manifest" => 0x00f, "lockfile" => 0x0f0 }
+    kinds.fetch(kind) & files.fetch(file_kind)
+  rescue KeyError
+    raise InvalidFilter
   end
 
   def integer_filter(value)

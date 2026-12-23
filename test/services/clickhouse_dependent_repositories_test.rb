@@ -163,7 +163,7 @@ class ClickhouseDependentRepositoriesTest < ActiveSupport::TestCase
 
   test "host and declaration filters match the same observation across rebuilds" do
     execute(<<~SQL)
-      INSERT INTO repositories (id, host_id, full_name) VALUES (6, 42, 'org/six');
+      INSERT INTO repositories (id, host_id, full_name, language) VALUES (6, 42, 'org/six', 'Ruby');
       INSERT INTO manifests (id, repository_id, kind, tag_id) VALUES
         (20, 6, 'manifest', NULL), (21, 6, 'lockfile', NULL), (22, 6, 'manifest', 7);
       INSERT INTO dependencies (id, manifest_id, ecosystem, package_name, kind) VALUES
@@ -180,6 +180,14 @@ class ClickhouseDependentRepositoriesTest < ActiveSupport::TestCase
       FROM dependent_repositories
       WHERE ecosystem = 'rubygems' AND package_name = 'activesupport' AND host_id = 42
     SQL
+    lookup = ->(**filters) { ClickhouseDependentRepositories.new("rubygems", "activesupport", client: @client, **filters) }
+    assert_equal [6], lookup.call(host_id: 42, kind: "runtime", file_kind: "manifest").ids
+    assert_equal 1, lookup.call(file_kind: "lockfile").count
+    assert_empty lookup.call(kind: "development", file_kind: "manifest").ids
+    assert_empty lookup.call(host_id: 43).ids
+    assert_equal [6], lookup.call(language: "rUbY").ids
+    assert_equal 0, lookup.call(language: "Python").count
+
     fields = %w[id manifest_runtime manifest_development lockfile_development]
     assert_equal [[6, 1, 0, 1]], @client.query(query).pluck(*fields)
 
