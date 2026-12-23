@@ -351,7 +351,7 @@ class ClickhouseUsageTest < ActionDispatch::IntegrationTest
     stub_const(Api::V1::UsageController, :DEPENDENT_RETRY_WINDOW, 0.seconds) do
       client = mock
       ClickhouseClient.stubs(:from_env).returns(client)
-      client.expects(:query).once.raises(Faraday::TimeoutError)
+      client.expects(:query).never
       get @url, params: { clickhouse: "true" }
       assert_response :success
       assert_equal "postgres", response.headers["X-Source"]
@@ -375,6 +375,29 @@ class ClickhouseUsageTest < ActionDispatch::IntegrationTest
     assert_equal 2, calls
     assert_equal "postgres", response.headers["X-Source"]
     assert_equal @repos.map(&:id), response.parsed_body.pluck("id")
+  end
+
+  test "a slow visibility refill after a successful retry still has a deadline" do
+    calls = 0
+    client = Object.new
+    client.define_singleton_method(:query) do |_sql, _params|
+      calls += 1
+      case calls
+      when 1 then raise Faraday::TimeoutError
+      when 2 then (1000000..1000063).map { |id| { "id" => id } }
+      else
+        sleep 1
+        []
+      end
+    end
+    ClickhouseClient.stubs(:from_env).returns(client)
+    stub_const(Api::V1::UsageController, :DEPENDENT_RETRY_WINDOW, 0.25.seconds) do
+      get @url, params: { clickhouse: "true", per_page: 1 }
+    end
+    assert_response :success
+    assert_equal 3, calls
+    assert_equal "postgres", response.headers["X-Source"]
+    assert_equal [@repos.first.id], response.parsed_body.pluck("id")
   end
 
   test "override uses PostgreSQL and failure falls back without caching" do

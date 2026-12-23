@@ -6,11 +6,34 @@ class ClickhouseDependentRepositories
 
   class InvalidFilter < ArgumentError; end
 
+  class BudgetedClient
+    def initialize(client, deadline)
+      @client = client
+      @deadline = deadline
+    end
+
+    def query(sql, bindings)
+      read(sql, bindings)
+    rescue Faraday::TimeoutError
+      raise if @retried
+
+      @retried = true
+      read(sql, bindings, RETRY_TIMEOUT)
+    end
+
+    def read(sql, bindings, cap = nil)
+      remaining = @deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      raise Faraday::TimeoutError, "Dependent repository lookup timed out" unless remaining.positive?
+
+      remaining = [remaining, cap].min if cap
+      Timeout.timeout(remaining, Faraday::TimeoutError) { @client.query(sql, bindings) }
+    end
+  end
+
   def initialize(ecosystem, package_name, after_id: nil, fork: nil, archived: nil, starred: nil,
                  min_stars: nil, host_id: nil, language: nil, kind: nil, file_kind: nil,
                  retry_deadline: nil, client: ClickhouseClient.from_env)
-    @retry_deadline = retry_deadline
-    @client = client
+    @client = retry_deadline ? BudgetedClient.new(client, retry_deadline) : client
     @params = { ecosystem: ecosystem.downcase, package: package_name }
     @conditions = ["ecosystem = {ecosystem:String}", "package_name = {package:String}"]
     { fork: fork, archived: archived, starred: starred }.each do |key, value|
@@ -118,16 +141,5 @@ class ClickhouseDependentRepositories
     sql = "SELECT #{fields} FROM dependent_repositories WHERE #{@conditions.join(' AND ')} #{suffix}"
     bindings = @params.merge(params)
     @client.query(sql, bindings)
-  rescue Faraday::TimeoutError
-    raise unless @retry_deadline
-
-    remaining = @retry_deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
-    raise unless remaining.positive?
-
-    # Visibility checks can trigger more reads. Share one retry across the page.
-    @retry_deadline = nil
-    Timeout.timeout([remaining, RETRY_TIMEOUT].min, Faraday::TimeoutError) do
-      @client.query(sql, bindings)
-    end
   end
 end
