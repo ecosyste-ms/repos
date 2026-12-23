@@ -161,7 +161,7 @@ class Hosts::GithubTest < ActiveSupport::TestCase
         uuid: '2',
         tag_name: 'v2.0.0',
         immutable: false,
-        assets: [{ 'name' => 'app.zip', 'download_count' => 5, 'updated_at' => '2026-12-20T00:00:00Z' }],
+        assets: [{ 'name' => 'app.zip', 'download_count' => 5, 'updated_at' => '2026-12-20T00:00:00.000Z' }],
         updated_at: unchanged_updated_at
       )
 
