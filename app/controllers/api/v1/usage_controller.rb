@@ -1,4 +1,6 @@
 class Api::V1::UsageController < Api::V1::ApplicationController
+  DEPENDENT_RETRY_WINDOW = 7.seconds
+
   before_action :reject_deep_pagination
 
   def index
@@ -84,6 +86,7 @@ class Api::V1::UsageController < Api::V1::ApplicationController
   end
 
   def load_clickhouse_dependents
+    retry_deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + DEPENDENT_RETRY_WINDOW.to_f
     # ClickHouse folds ecosystem names, but the API requires an exact match.
     mixed_case = params[:ecosystem] != params[:ecosystem].downcase
     verify_usage_exists! if mixed_case
@@ -92,7 +95,7 @@ class Api::V1::UsageController < Api::V1::ApplicationController
     host = params[:host_name]&.strip.presence
     host_id = Host.find_by_name(host)&.id if host
     lookup = ClickhouseDependentRepositories.new(params[:ecosystem], params[:name],
-      after_id: params[:after_id].presence, min_stars: params[:min_stars].presence,
+      retry_deadline: retry_deadline, after_id: params[:after_id].presence, min_stars: params[:min_stars].presence,
       fork: boolean.cast(params[:fork].presence), archived: boolean.cast(params[:archived].presence),
       starred: params[:starred].present?, language: params[:language]&.strip.presence, host_id: host_id,
       kind: params[:kind].presence, file_kind: params[:file_kind].presence)

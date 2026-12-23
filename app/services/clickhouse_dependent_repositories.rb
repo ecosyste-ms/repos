@@ -1,11 +1,15 @@
+require "timeout"
+
 class ClickhouseDependentRepositories
   MAX_CANDIDATES = 200_000
+  RETRY_TIMEOUT = 2.0
 
   class InvalidFilter < ArgumentError; end
 
   def initialize(ecosystem, package_name, after_id: nil, fork: nil, archived: nil, starred: nil,
                  min_stars: nil, host_id: nil, language: nil, kind: nil, file_kind: nil,
-                 client: ClickhouseClient.from_env)
+                 retry_deadline: nil, client: ClickhouseClient.from_env)
+    @retry_deadline = retry_deadline
     @client = client
     @params = { ecosystem: ecosystem.downcase, package: package_name }
     @conditions = ["ecosystem = {ecosystem:String}", "package_name = {package:String}"]
@@ -111,7 +115,19 @@ class ClickhouseDependentRepositories
   end
 
   def query(fields, suffix = "", params = {})
-    @client.query("SELECT #{fields} FROM dependent_repositories WHERE #{@conditions.join(' AND ')} #{suffix}",
-                  @params.merge(params))
+    sql = "SELECT #{fields} FROM dependent_repositories WHERE #{@conditions.join(' AND ')} #{suffix}"
+    bindings = @params.merge(params)
+    @client.query(sql, bindings)
+  rescue Faraday::TimeoutError
+    raise unless @retry_deadline
+
+    remaining = @retry_deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    raise unless remaining.positive?
+
+    # Visibility checks can trigger more reads. Share one retry across the page.
+    @retry_deadline = nil
+    Timeout.timeout([remaining, RETRY_TIMEOUT].min, Faraday::TimeoutError) do
+      @client.query(sql, bindings)
+    end
   end
 end

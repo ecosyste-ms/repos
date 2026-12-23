@@ -307,6 +307,76 @@ class ClickhouseUsageTest < ActionDispatch::IntegrationTest
     assert_response :internal_server_error
   end
 
+  test "a timeout retries the same filtered read and keeps ClickHouse-only results" do
+    @usage.repositories.delete(@repos.last)
+    client = mock
+    ClickhouseClient.stubs(:from_env).returns(client)
+    client.expects(:query).twice.with { |sql, filters|
+      sql.include?("ORDER BY stargazers_count DESC") && filters[:stars] == 5 && filters[:package] == "torch"
+    }.raises(Faraday::TimeoutError).then.returns([{ "id" => @repos.last.id }])
+
+    get @url, params: { clickhouse: "true", min_stars: 5, sort: "stargazers_count", order: "desc" }
+    assert_response :success
+    assert_equal "clickhouse", response.headers["X-Source"]
+    assert_equal [@repos.last.id], response.parsed_body.pluck("id")
+  end
+
+  test "a second timeout falls back to PostgreSQL without caching" do
+    ENV["CLICKHOUSE_DEPENDENT_REPOSITORIES"] = "*"
+    client = mock
+    ClickhouseClient.stubs(:from_env).returns(client)
+    client.expects(:query).twice.raises(Faraday::TimeoutError)
+
+    get @url
+    assert_response :success
+    assert_equal "postgres", response.headers["X-Source"]
+    assert_equal @repos.map(&:id), response.parsed_body.pluck("id")
+    assert_includes response.headers["Cache-Control"], "no-store"
+    assert_nil response.headers["CDN-Cache-Control"]
+  end
+
+  test "a larger read after filtering hidden repositories cannot retry again" do
+    client = mock
+    ClickhouseClient.stubs(:from_env).returns(client)
+    missing = (1000000..1000063).map { |id| { "id" => id } }
+    client.expects(:query).times(3).raises(Faraday::TimeoutError).then.returns(missing).then.raises(Faraday::TimeoutError)
+
+    get @url, params: { clickhouse: "true", per_page: 1 }
+    assert_response :success
+    assert_equal "postgres", response.headers["X-Source"]
+    assert_equal [@repos.first.id], response.parsed_body.pluck("id")
+  end
+
+  test "a timeout after the retry window falls straight back to PostgreSQL" do
+    stub_const(Api::V1::UsageController, :DEPENDENT_RETRY_WINDOW, 0.seconds) do
+      client = mock
+      ClickhouseClient.stubs(:from_env).returns(client)
+      client.expects(:query).once.raises(Faraday::TimeoutError)
+      get @url, params: { clickhouse: "true" }
+      assert_response :success
+      assert_equal "postgres", response.headers["X-Source"]
+    end
+  end
+
+  test "a slow retry is cut short before falling back" do
+    calls = 0
+    client = Object.new
+    client.define_singleton_method(:query) do |_sql, _params|
+      calls += 1
+      raise Faraday::TimeoutError if calls == 1
+      sleep 1
+      []
+    end
+    ClickhouseClient.stubs(:from_env).returns(client)
+    stub_const(ClickhouseDependentRepositories, :RETRY_TIMEOUT, 0.05) do
+      get @url, params: { clickhouse: "true" }
+    end
+    assert_response :success
+    assert_equal 2, calls
+    assert_equal "postgres", response.headers["X-Source"]
+    assert_equal @repos.map(&:id), response.parsed_body.pluck("id")
+  end
+
   test "override uses PostgreSQL and failure falls back without caching" do
     ENV["CLICKHOUSE_DEPENDENT_REPOSITORIES"] = "*"
     ClickhouseClient.expects(:from_env).once.raises(ClickhouseClient::Error)
