@@ -343,7 +343,7 @@ class Repository < ApplicationRecord
   def sync_manifest(m)
     args = {ecosystem: m[:platform] || m[:ecosystem], kind: m[:kind], filepath: m[:path], sha: m[:sha]}
     manifest = manifests.find_by(args)
-    return false if manifest && (args[:sha].present? || !RepositoryUsage.writes_enabled?(id))
+    return false if manifest && args[:sha].present?
 
     created = manifest.nil?
     manifest ||= manifests.create!(args)

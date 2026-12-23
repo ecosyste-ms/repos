@@ -127,6 +127,20 @@ class RepositoryUsageParsingTest < ActiveSupport::TestCase
     assert_empty RepositoryUsage.all
   end
 
+  test 'nil SHA dependency changes replace observations when usage writes are disabled' do
+    ENV.delete('REPOSITORY_USAGE_WRITES_ENABLED')
+    parse([manifest('lodash', requirement: '^4.0.0')])
+    observation_id = Dependency.pick(:id)
+
+    parse([manifest('lodash', requirement: '^4.0.0')])
+    assert_equal observation_id, Dependency.pick(:id)
+
+    parse([manifest('lodash', requirement: '^5.0.0')])
+    assert_equal '^5.0.0', Dependency.pick(:requirements)
+    assert_empty RepositoryUsageWorker.jobs
+    assert_empty RepositoryUsage.all
+  end
+
   test 'unchanged parses preserve manifest SHA and do not queue completed usage work' do
     parse([manifest('lodash')])
     perform_usage
