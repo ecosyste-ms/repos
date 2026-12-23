@@ -23,9 +23,8 @@ class UsageController < ApplicationController
     fresh_when @package_usage, public: true
     return if performed?
 
-    @repository_rows = @dependencies.group_by(&:repository).except(nil).transform_values do |dependencies|
-      dependencies.filter_map { |d| [d.requirements, d.manifest.filepath] if d.manifest }
-    end
+    @declarations = @dependencies.group_by(&:repository).except(nil)
+    @repositories = @declarations.keys
   end
 
   def show_repositories
@@ -37,7 +36,7 @@ class UsageController < ApplicationController
 
     @pagy = Pagy::Countless.new(page: page, limit: limit, max_pages: MAX_PAGES)
     @listing = UsageListing.new(@package_usage, params).load(@pagy)
-    @repository_rows = @listing.repository_rows
+    @repositories = @listing.repositories
     response.headers["CDN-Cache-Control"] = "max-age=300, must-revalidate"
   rescue ClickhouseDependentRepositories::InvalidFilter
     listing_error(:bad_request)
