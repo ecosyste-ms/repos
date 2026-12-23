@@ -391,7 +391,7 @@ class ClickhouseUsageTest < ActionDispatch::IntegrationTest
       end
     end
     ClickhouseClient.stubs(:from_env).returns(client)
-    stub_const(Api::V1::UsageController, :DEPENDENT_RETRY_WINDOW, 0.25.seconds) do
+    stub_const(ClickhouseDependentRepositories, :RETRY_WINDOW, 0.25.seconds) do
       get @url, params: { clickhouse: "true", per_page: 1 }
     end
     assert_response :success

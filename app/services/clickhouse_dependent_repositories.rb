@@ -74,6 +74,10 @@ class ClickhouseDependentRepositories
     end
   end
 
+  def unfiltered
+    self.class.new(@params.fetch(:ecosystem), @params.fetch(:package), client: @client)
+  end
+
   def declaration_mask(kind, file_kind)
     # Each file type has four bits for other, development, runtime and missing.
     kinds = { nil => 0xfff, "development" => 0x222, "runtime" => 0x444 }

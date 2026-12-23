@@ -180,6 +180,32 @@ class UsageControllerTest < ActionDispatch::IntegrationTest
     assert_empty PackageUsage.all
   end
 
+  test "the visibility check can spend the listing's unused retry" do
+    ENV["CLICKHOUSE_HTML_USAGE"] = "*"
+    repo = create(:repository, private: false)
+    client = mock
+    ClickhouseClient.expects(:from_env).once.returns(client)
+    client.expects(:query).with { |_, params| params[:language] == "Ruby" }.returns([])
+    client.expects(:query).twice.with { |_, params| !params.key?(:language) && params[:package] == "pnps" }
+      .raises(Faraday::TimeoutError).then.returns([{ "id" => repo.id }])
+    get usage_url("pypi", "pnps"), params: { language: "Ruby" }
+    assert_response :success
+    assert_select "p", text: "No visible repositories on this page."
+    assert_select "#repository_#{repo.id}", count: 0
+  end
+
+  test "the visibility check cannot retry after the main listing has retried" do
+    ENV["CLICKHOUSE_HTML_USAGE"] = "*"
+    client = mock
+    ClickhouseClient.expects(:from_env).once.returns(client)
+    client.expects(:query).twice.with { |_, params| params[:language] == "Ruby" }
+      .raises(Faraday::TimeoutError).then.returns([])
+    client.expects(:query).once.with { |_, params| !params.key?(:language) }.raises(Faraday::TimeoutError)
+    get usage_url("pypi", "pnps"), params: { language: "Ruby" }
+    assert_response :service_unavailable
+    assert_includes response.headers["Cache-Control"], "no-store"
+  end
+
   test "missing and private-only packages remain missing without usage records" do
     ENV["CLICKHOUSE_HTML_USAGE"] = "pypi"
     hidden = create(:repository, private: true)

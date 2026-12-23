@@ -40,17 +40,16 @@ class UsageListing
       lookup.visible_page(page, sort: sort, order: order)
     end
     if @usage.new_record? && @repositories.empty?
-      raise ActiveRecord::RecordNotFound unless visible_elsewhere?(page)
+      raise ActiveRecord::RecordNotFound unless visible_elsewhere?(page, lookup)
     end
     self
   end
 
-  def visible_elsewhere?(page)
+  def visible_elsewhere?(page, lookup)
     return false unless page.page > 1 || REPOSITORY_FILTERS.any? { |key| @params[key].present? }
 
     first_page = Pagy::Countless.new(page: 1, limit: 1)
-    lookup = ClickhouseDependentRepositories.new(@usage.ecosystem, @usage.name)
-    lookup.visible_page(first_page, sort: "id", order: "asc").any?
+    lookup.unfiltered.visible_page(first_page, sort: "id", order: "asc").any?
   end
 
   def boolean(key)
