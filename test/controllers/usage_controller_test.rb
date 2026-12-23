@@ -143,12 +143,65 @@ class UsageControllerTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test "a ClickHouse-only package can recover from a timeout without saving a usage" do
+    ENV["CLICKHOUSE_HTML_USAGE"] = "pypi"
+    repo = create(:repository, private: false)
+    client = mock
+    ClickhouseClient.stubs(:from_env).returns(client)
+    client.expects(:query).twice.with { |sql, bindings|
+      sql.include?("ORDER BY stargazers_count DESC") && bindings[:package] == "pnps" && bindings[:mask] == 4
+    }.raises(Faraday::TimeoutError).then.returns([{ "id" => repo.id }])
+    assert_no_difference "PackageUsage.count" do
+      get usage_url("pypi", "pnps"), params: { kind: "runtime", file_kind: "manifest" }
+    end
+    assert_response :success
+    assert_select "h1", text: /pnps/
+    assert_select "#repository_#{repo.id}"
+  end
+
+  test "empty filtered and later pages stay valid for a ClickHouse-only package" do
+    ENV["CLICKHOUSE_HTML_USAGE"] = "*"
+    repo = create(:repository, private: false)
+    client = mock
+    ClickhouseClient.stubs(:from_env).returns(client)
+    client.expects(:query).with { |_, bindings| bindings[:language] == "Ruby" }.returns([])
+    client.expects(:query).with { |sql, bindings|
+      sql.include?("ORDER BY stargazers_count DESC") && !bindings.key?(:language)
+    }.returns([{ "id" => repo.id }])
+    client.expects(:query).times(3).with { |sql, bindings|
+      sql.include?("ORDER BY id ASC") && !bindings.key?(:language)
+    }.returns([{ "id" => repo.id }])
+    [{ language: "Ruby" }, { page: 2 }, { host_name: "unknown.example" }].each do |filters|
+      get usage_url("pypi", "pnps"), params: filters
+      assert_response :success
+      assert_select "p", text: "No visible repositories on this page."
+      assert_select "#repository_#{repo.id}", count: 0
+    end
+    assert_empty PackageUsage.all
+  end
+
+  test "missing and private-only packages remain missing without usage records" do
+    ENV["CLICKHOUSE_HTML_USAGE"] = "pypi"
+    hidden = create(:repository, private: true)
+    client = mock
+    ClickhouseClient.expects(:from_env).twice.returns(client)
+    client.expects(:query).twice.returns([]).then.returns([{ "id" => hidden.id }])
+    %w[absent hidden].each do |name|
+      get usage_url("pypi", name)
+      assert_response :not_found
+    end
+    %w[PyPI npm].each do |ecosystem|
+      get usage_url(ecosystem, "absent")
+      assert_response :not_found
+    end
+  end
+
   test "an unavailable snapshot does not return cached unfiltered results" do
     ENV["CLICKHOUSE_HTML_USAGE"] = "*"
     create(:package_usage)
     client = mock
     ClickhouseClient.stubs(:from_env).returns(client)
-    client.expects(:query).once.raises(Faraday::TimeoutError)
+    client.expects(:query).twice.raises(Faraday::TimeoutError)
     get usage_url("npm", "lodash"), params: { kind: "development" }
     assert_response :service_unavailable
     assert_includes response.body, "temporarily unavailable"

@@ -3,6 +3,11 @@ require "timeout"
 class ClickhouseDependentRepositories
   MAX_CANDIDATES = 200_000
   RETRY_TIMEOUT = 2.0
+  RETRY_WINDOW = 7.seconds
+
+  def self.retry_deadline
+    Process.clock_gettime(Process::CLOCK_MONOTONIC) + RETRY_WINDOW.to_f
+  end
 
   class InvalidFilter < ArgumentError; end
 

@@ -1,7 +1,8 @@
 class UsageListing
   SORTS = { "Stars" => "stargazers_count", "Forks" => "forks_count", "Name" => "full_name",
             "Created" => "created_at", "Last push" => "pushed_at", "Updated" => "updated_at" }.freeze
-  FILTERS = %i[language host_name fork archived min_stars kind file_kind sort order page per_page].freeze
+  REPOSITORY_FILTERS = %i[language host_name fork archived min_stars kind file_kind].freeze
+  FILTERS = (REPOSITORY_FILTERS + %i[sort order page per_page]).freeze
 
   attr_reader :repositories, :sort, :order
 
@@ -19,6 +20,7 @@ class UsageListing
   end
 
   def load(page)
+    deadline = ClickhouseDependentRepositories.retry_deadline
     host = @params[:host_name].to_s.strip.presence
     host_id = Host.find_by_name(host)&.id if host
     stars = @params[:min_stars].presence
@@ -27,6 +29,7 @@ class UsageListing
     end
 
     lookup = ClickhouseDependentRepositories.new(@usage.ecosystem, @usage.name,
+      retry_deadline: deadline,
       language: @params[:language].to_s.strip.presence, host_id: host_id,
       fork: boolean(:fork), archived: boolean(:archived), min_stars: stars,
       kind: @params[:kind].presence, file_kind: @params[:file_kind].presence)
@@ -36,7 +39,18 @@ class UsageListing
     else
       lookup.visible_page(page, sort: sort, order: order)
     end
+    if @usage.new_record? && @repositories.empty?
+      raise ActiveRecord::RecordNotFound unless visible_elsewhere?(page)
+    end
     self
+  end
+
+  def visible_elsewhere?(page)
+    return false unless page.page > 1 || REPOSITORY_FILTERS.any? { |key| @params[key].present? }
+
+    first_page = Pagy::Countless.new(page: 1, limit: 1)
+    lookup = ClickhouseDependentRepositories.new(@usage.ecosystem, @usage.name)
+    lookup.visible_page(first_page, sort: "id", order: "asc").any?
   end
 
   def boolean(key)

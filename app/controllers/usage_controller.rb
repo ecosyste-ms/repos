@@ -14,9 +14,12 @@ class UsageController < ApplicationController
   end
 
   def show
-    @package_usage = PackageUsage.find_by(ecosystem: params[:ecosystem], name: params[:name])
-    raise ActiveRecord::RecordNotFound if @package_usage.nil?
+    @package_usage = PackageUsage.find_or_initialize_by(ecosystem: params[:ecosystem], name: params[:name])
+    if @package_usage.new_record? && params[:ecosystem] != params[:ecosystem].downcase
+      raise ActiveRecord::RecordNotFound
+    end
     return show_repositories if UsageListing.enabled?(@package_usage.ecosystem)
+    raise ActiveRecord::RecordNotFound if @package_usage.new_record?
 
     @scope = Dependency.where(ecosystem: @package_usage.ecosystem, package_name: @package_usage.name).includes(:manifest, {repository: :host})
     @pagy, @dependencies = pagy_countless(@scope, max_pages: MAX_PAGES)
