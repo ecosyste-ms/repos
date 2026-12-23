@@ -19,7 +19,20 @@ class Api::V1::UsageController < Api::V1::ApplicationController
   end
 
   def dependent_repositories
-    load_clickhouse_dependents if clickhouse_dependents?
+    filters = params.slice(:kind, :file_kind, :language, :host_name)
+    if filters.values.any? { |value| !value.is_a?(String) || value.blank? }
+      return filter_error(:bad_request, "Expected non-empty repository filters.")
+    end
+    if clickhouse_dependents?
+      load_clickhouse_dependents
+    elsif filters.present? && params.key?(:clickhouse)
+      return filter_error(:bad_request, "These filters require ClickHouse.")
+    end
+
+    if filters.present? && !@repositories
+      return filter_error(:bad_request, "Invalid repository filters.") if @invalid_filter
+      return filter_error(:service_unavailable, "Repository filters are temporarily unavailable.")
+    end
     source = @repositories ? "clickhouse" : "postgres"
     unless @repositories
       @usage = find_or_create_usage!
@@ -32,6 +45,13 @@ class Api::V1::UsageController < Api::V1::ApplicationController
       response.headers["X-Source"] = source
       no_store
     end
+  end
+
+  def filter_error(status, message)
+    response.cache_control.clear
+    response.headers.delete("CDN-Cache-Control")
+    no_store
+    render json: { error: message }, status: status
   end
 
   def clickhouse_dependents?
@@ -54,16 +74,24 @@ class Api::V1::UsageController < Api::V1::ApplicationController
     verify_usage_exists! if mixed_case
     page = Pagy::Countless.new(page: pagy_get_page({}), limit: pagy_get_limit({}))
     boolean = ActiveModel::Type::Boolean.new
+    host = params[:host_name]&.strip
+    host_id = Host.find_by_name(host)&.id if host
     lookup = ClickhouseDependentRepositories.new(params[:ecosystem], params[:name],
       after_id: params[:after_id].presence, min_stars: params[:min_stars].presence,
       fork: boolean.cast(params[:fork].presence), archived: boolean.cast(params[:archived].presence),
-      starred: params[:starred].present?)
-    @repositories = lookup.visible_page(page, sort: params[:sort].presence || "id", order: params[:order].presence || "asc")
+      starred: params[:starred].present?, language: params[:language]&.strip, host_id: host_id,
+      kind: params[:kind], file_kind: params[:file_kind])
+    @repositories = if host && !host_id
+      page.finalize(0)
+      []
+    else
+      lookup.visible_page(page, sort: params[:sort].presence || "id", order: params[:order].presence || "asc")
+    end
     verify_usage_exists! if @repositories.empty? && !mixed_case
     @pagy = page
   rescue ClickhouseDependentRepositories::InvalidFilter
     # PostgreSQL applies the existing defaults for unsupported filter values.
-    nil
+    @invalid_filter = true
   rescue ClickhouseClient::Error, Faraday::Error, JSON::ParserError, KeyError => error
     Rails.error.report(error, handled: true)
     @lookup_failed = true

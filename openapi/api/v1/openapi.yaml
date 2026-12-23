@@ -252,7 +252,34 @@ paths:
     get:
       summary: "Get dependent repositories for a package"
       operationId: "usagePackageDependentRepositories"
+      description: "The kind, file_kind, language and host_name filters require ClickHouse. If you specify both kind and file_kind, the same dependency declaration must match both."
       parameters:
+        - name: kind
+          in: query
+          description: Dependency kind
+          schema:
+            type: string
+            enum: [runtime, development]
+        - name: file_kind
+          in: query
+          description: Type of file that declares the dependency
+          schema:
+            type: string
+            enum: [manifest, lockfile]
+        - name: language
+          in: query
+          description: Primary repository language, matched case-insensitively
+          schema:
+            type: string
+            minLength: 1
+            example: Ruby
+        - name: host_name
+          in: query
+          description: Repository host name or domain. An unknown host returns an empty list for a known package.
+          schema:
+            type: string
+            minLength: 1
+            example: github.com
         - name: ecosystem
           in: path
           description: "The ecosystem to get usage for"
@@ -328,6 +355,10 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/Repository'
+        400:
+          description: Invalid filters, a ClickHouse filter combined with clickhouse=false, or a page beyond the pagination limit
+        503:
+          description: ClickHouse is unavailable for the requested filters
   /hosts:
     get:
       summary: list hosts
