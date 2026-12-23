@@ -161,7 +161,7 @@ class Hosts::GithubTest < ActiveSupport::TestCase
         uuid: '2',
         tag_name: 'v2.0.0',
         immutable: false,
-        assets: [{ 'name' => 'app.zip', 'download_count' => 5 }],
+        assets: [{ 'name' => 'app.zip', 'download_count' => 5, 'updated_at' => '2026-12-20T00:00:00Z' }],
         updated_at: unchanged_updated_at
       )
 
@@ -169,7 +169,8 @@ class Hosts::GithubTest < ActiveSupport::TestCase
         { uuid: 1, tag_name: 'v1.0.0', immutable: false, last_synced_at: Time.current,
           assets: [{ 'name' => 'app.zip', 'download_count' => 42 }] },
         { uuid: 2, tag_name: 'v2.0.0', immutable: false, last_synced_at: Time.current,
-          assets: [{ 'name' => 'app.zip', 'download_count' => 5 }] }
+          assets: [{ 'name' => 'app.zip', 'download_count' => 5,
+                     'updated_at' => Time.utc(2026, 12, 20) }.with_indifferent_access] }
       ], true])
 
       @github.download_releases(@repository)
