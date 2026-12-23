@@ -16,8 +16,41 @@ class UsageController < ApplicationController
   def show
     @package_usage = PackageUsage.find_by(ecosystem: params[:ecosystem], name: params[:name])
     raise ActiveRecord::RecordNotFound if @package_usage.nil?
+    return show_repositories if UsageListing.enabled?(@package_usage.ecosystem)
+
     @scope = Dependency.where(ecosystem: @package_usage.ecosystem, package_name: @package_usage.name).includes(:manifest, {repository: :host})
     @pagy, @dependencies = pagy_countless(@scope, max_pages: MAX_PAGES)
     fresh_when @package_usage, public: true
+    return if performed?
+
+    @repository_rows = @dependencies.group_by(&:repository).except(nil).transform_values do |dependencies|
+      dependencies.filter_map { |d| [d.requirements, d.manifest.filepath] if d.manifest }
+    end
+  end
+
+  def show_repositories
+    return listing_error(:bad_request) if UsageListing::FILTERS.any? { |key| params.key?(key) && !params[key].is_a?(String) }
+
+    page = pagy_get_page({})
+    limit = pagy_get_limit({})
+    return listing_error(:bad_request) unless page.positive? && limit.positive? && page <= MAX_PAGES
+
+    @pagy = Pagy::Countless.new(page: page, limit: limit, max_pages: MAX_PAGES)
+    @listing = UsageListing.new(@package_usage, params).load(@pagy)
+    @repository_rows = @listing.repository_rows
+    response.headers["CDN-Cache-Control"] = "max-age=300, must-revalidate"
+  rescue ClickhouseDependentRepositories::InvalidFilter
+    listing_error(:bad_request)
+  rescue ClickhouseClient::Error, Faraday::Error, JSON::ParserError, KeyError => error
+    Rails.error.report(error, handled: true)
+    listing_error(:service_unavailable)
+  end
+
+  def listing_error(status)
+    response.cache_control.clear
+    response.headers.delete("CDN-Cache-Control")
+    no_store
+    message = status == :bad_request ? "Invalid repository filters or page." : "Dependent repositories are temporarily unavailable. Please try again shortly."
+    render plain: message, status: status
   end
 end

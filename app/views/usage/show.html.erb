@@ -44,10 +44,16 @@
       <% end%>
     <% end %>
 
+  <% if @listing %>
+    <%= render "repository_filters", listing: @listing %>
+    <% if @repository_rows.empty? %>
+      <p>No visible repositories on this page.</p>
+    <% end %>
+  <% else %>
     <h3>Dependent Repos <small class='text-muted'><%= number_with_delimiter @package_usage.dependents_count %></small></h3>
-    <% @repositories = @dependencies.group_by(&:repository) %>
-    <% @repositories.each do |repository, dependencies| %>
-      <% next if repository.nil? %>
+  <% end %>
+
+  <% @repository_rows.each do |repository, declarations| %>
     
       <div class="card mb-3 repository d-flex" id="repository_<%= repository.id %>">
     <div class="card-body pb-1">
@@ -70,15 +76,16 @@
             <%= repository.description %>
           </span>
 
+          <% if @listing %>
+            <p class="small text-muted my-2">
+              <%= [repository.host.name, repository.language,
+                   (pluralize(number_with_delimiter(repository.stargazers_count), "star") if repository.stargazers_count),
+                   (pluralize(number_with_delimiter(repository.forks_count), "fork") if repository.forks_count)].compact.join(" · ") %>
+            </p>
+          <% end %>
           <ul class="list-group list-group-flush">
-            <% dependencies.each do |dependency| %>
-              <% next unless dependency.manifest.present? %>
-              <li class='list-group-item ps-0'>
-                <%= dependency.requirements %>
-                <small class='text-muted'>
-                  <%= dependency.manifest.filepath %>
-                </small>
-              </li>
+            <% declarations.each do |requirement, path| %>
+              <li class="list-group-item ps-0"><%= requirement %> <small class="text-muted"><%= path %></small></li>
             <% end %>
           </ul>
 
