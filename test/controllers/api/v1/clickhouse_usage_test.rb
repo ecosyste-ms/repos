@@ -50,9 +50,12 @@ class ClickhouseUsageTest < ActionDispatch::IntegrationTest
         (#{third.id}, 'pypi', 'torch', #{third.host_id}, 'Python', 4, 10)
     SQL
     ENV["CLICKHOUSE_DEPENDENT_REPOSITORIES"] = "*"
+    get @url
+    cache = response.headers.values_at("Cache-Control", "CDN-Cache-Control")
     filters = { kind: "runtime", file_kind: "manifest", per_page: 1 }
     get @url, params: filters
     assert_response :success
+    assert_equal cache, response.headers.values_at("Cache-Control", "CDN-Cache-Control")
     assert_equal [first.id], response.parsed_body.pluck("id")
     assert_includes response.headers.fetch("Link"), "kind=runtime"
     get @url, params: filters.merge(page: 2)
@@ -73,7 +76,7 @@ class ClickhouseUsageTest < ActionDispatch::IntegrationTest
 
   test "invalid filters never fall back to unfiltered PostgreSQL results" do
     ClickhouseClient.stubs(:from_env).returns(mock)
-    [{ kind: "other" }, { file_kind: "unknown" }, { language: ["Ruby"] }, { host_name: " " },
+    [{ kind: "other" }, { file_kind: "unknown" }, { language: ["Ruby"] }, { host_name: [] },
      { kind: "runtime", min_stars: "bad" }, { language: "Ruby", clickhouse: "false" }].each do |filters|
       get @url, params: { clickhouse: "true" }.merge(filters)
       assert_response :bad_request
@@ -82,9 +85,43 @@ class ClickhouseUsageTest < ActionDispatch::IntegrationTest
     end
   end
 
-  test "unavailable filters return an uncached error even if PostgreSQL has dependents" do
+  test "blank filters preserve the existing listing on either source" do
+    setup_clickhouse
+    %w[true false].each do |override|
+      get @url, params: { clickhouse: override, language: " ", host_name: "", kind: "", file_kind: "" }
+      assert_response :success
+      assert_equal override == "true" ? "clickhouse" : "postgres", response.headers["X-Source"]
+      assert_equal @repos.map(&:id), response.parsed_body.pluck("id")
+    end
+  end
+
+  test "out-of-range numeric filters cannot wrap or fall back to PostgreSQL" do
+    setup_clickhouse
+    %i[min_stars after_id].each do |key|
+      [-(2**63), 2**63 - 1].each do |limit|
+        get @url, params: { clickhouse: "true", key => limit }
+        assert_response :success
+        assert_equal limit.negative? ? @repos.map(&:id) : [], response.parsed_body.pluck("id")
+      end
+      [-(2**63) - 1, 2**63].each do |overflow|
+        get @url, params: { clickhouse: "true", key => overflow }
+        assert_response :bad_request
+        get @url, params: { clickhouse: "true", kind: "runtime", key => overflow }
+        assert_response :bad_request
+        assert_includes response.headers["Cache-Control"], "no-store"
+      end
+    end
+  end
+
+  test "filters outside the rollout return a client error without querying ClickHouse" do
+    ENV["CLICKHOUSE_DEPENDENT_REPOSITORIES"] = "npm"
+    ClickhouseClient.expects(:from_env).never
     get @url, params: { language: "Ruby" }
-    assert_response :service_unavailable
+    assert_response :bad_request
+    assert_includes response.headers["Cache-Control"], "no-store"
+  end
+
+  test "unavailable filters return an uncached error even if PostgreSQL has dependents" do
     client = mock
     client.stubs(:query).raises(Faraday::TimeoutError)
     ClickhouseClient.stubs(:from_env).returns(client)
@@ -237,6 +274,8 @@ class ClickhouseUsageTest < ActionDispatch::IntegrationTest
   test "a differently cased ecosystem still requires an exact usage or dependency" do
     ClickhouseClient.expects(:from_env).never
     get api_v1_usage_dependent_repositories_url("PyPI", "torch"), params: { clickhouse: "true" }
+    assert_response :not_found
+    get api_v1_usage_dependent_repositories_url("PyPI", "torch"), params: { clickhouse: "true", kind: "runtime" }
     assert_response :not_found
   end
 

@@ -252,33 +252,41 @@ paths:
     get:
       summary: "Get dependent repositories for a package"
       operationId: "usagePackageDependentRepositories"
-      description: "The kind, file_kind, language and host_name filters require ClickHouse. If you specify both kind and file_kind, the same dependency declaration must match both."
+      description: "The kind, file_kind, language and host_name filters require ClickHouse. Blank values for these filters are ignored. If you specify both kind and file_kind, the same dependency declaration must match both."
       parameters:
+        - name: clickhouse
+          in: query
+          description: Use ClickHouse or select PostgreSQL explicitly. Omit to use the ecosystem default.
+          required: false
+          schema:
+            type: boolean
         - name: kind
           in: query
           description: Dependency kind
+          required: false
           schema:
             type: string
             enum: [runtime, development]
         - name: file_kind
           in: query
           description: Type of file that declares the dependency
+          required: false
           schema:
             type: string
             enum: [manifest, lockfile]
         - name: language
           in: query
           description: Primary repository language, matched case-insensitively
+          required: false
           schema:
             type: string
-            minLength: 1
             example: Ruby
         - name: host_name
           in: query
           description: Repository host name or domain. An unknown host returns an empty list for a known package.
+          required: false
           schema:
             type: string
-            minLength: 1
             example: github.com
         - name: ecosystem
           in: path
@@ -322,6 +330,7 @@ paths:
           required: false
           schema:
             type: integer
+            format: int64
         - name: fork
           in: query
           description: filter by fork
@@ -346,6 +355,7 @@ paths:
           required: false
           schema:
             type: integer
+            format: int64
       responses:
         200:
           description: OK
@@ -356,9 +366,17 @@ paths:
                 items:
                   $ref: '#/components/schemas/Repository'
         400:
-          description: Invalid filters, a ClickHouse filter combined with clickhouse=false, or a page beyond the pagination limit
+          description: Invalid filters, a page beyond the pagination limit, or filters that require ClickHouse when disabled for the ecosystem or request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UsageFilterError'
         503:
-          description: ClickHouse is unavailable for the requested filters
+          description: The ClickHouse lookup failed and PostgreSQL cannot apply the requested filters
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UsageFilterError'
   /hosts:
     get:
       summary: list hosts
@@ -1097,6 +1115,12 @@ paths:
                 $ref: '#/components/schemas/Release'
 components:
   schemas:
+    UsageFilterError:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
     Host:
       type: object
       properties:
