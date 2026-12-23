@@ -59,16 +59,14 @@ class UsageControllerTest < ActionDispatch::IntegrationTest
     client = mock
     ClickhouseClient.stubs(:from_env).returns(client)
     client.expects(:query).twice.with { |sql, filters|
-      sql.include?("count()") && filters[:mask] == 4 && filters[:host_id] == host.id &&
+      sql.include?("ORDER BY name_rank ASC") && filters[:mask] == 4 && filters[:host_id] == host.id &&
         filters[:language] == "Ruby" && filters[:fork] == 0 && filters[:archived] == 0 && filters[:stars] == 3
-    }.returns([{ "total" => "3" }])
-    client.expects(:query).twice.with { |sql, _| sql.include?("ORDER BY name_rank ASC") }
-      .returns([hidden, first, second].map { |repo| { "id" => repo.id } })
+    }.returns([hidden, first, second].map { |repo| { "id" => repo.id } })
     get usage_url("npm", "lodash"), params: { kind: "runtime", file_kind: "manifest", language: "Ruby",
       host_name: "github.com", sort: "full_name", order: "asc", archived: "false", fork: "false", min_stars: 3, per_page: 1 }
     assert_response :success
     assert_select "form[method=get] select[name=kind] option[selected][value=runtime]"
-    assert_select "p", text: /3 matching repositories/
+    assert_no_match(/matching repositor/, response.body)
     assert_select ".repository", count: 1
     assert_select "#repository_#{first.id} li", count: 1, text: /\^4.*package.json/
     next_url = css_select("a[href*='page=2']").first["href"]
@@ -85,7 +83,6 @@ class UsageControllerTest < ActionDispatch::IntegrationTest
     ClickhouseClient.stubs(:from_env).returns(client)
     { nil => "stargazers_count DESC", "full_name" => "name_rank ASC", "created_at" => "created_at DESC",
       "pushed_at" => "pushed_at DESC", "updated_at" => "updated_at DESC", "forks_count" => "forks_count DESC" }.each do |sort, ordering|
-      client.expects(:query).with { |sql, _| sql.include?("count()") }.returns([{ "total" => "1" }])
       client.expects(:query).with { |sql, _| sql.include?("ORDER BY #{ordering} NULLS LAST") }.returns([])
       get usage_url("npm", "lodash"), params: { sort: sort, order: "" }.compact
       assert_response :success
@@ -103,13 +100,45 @@ class UsageControllerTest < ActionDispatch::IntegrationTest
     create(:dependency, repository: first, manifest: lock, kind: "runtime", requirements: "4.2")
     client = mock
     ClickhouseClient.stubs(:from_env).returns(client)
-    client.expects(:query).with { |sql, filters| sql.include?("count()") && filters[:mask] == 32 }.returns([{ "total" => 2 }])
-    client.expects(:query).with { |sql, _| sql.include?("SELECT id") }.returns([{ "id" => first.id }, { "id" => second.id }])
+    client.expects(:query).with { |sql, filters| sql.include?("SELECT id") && filters[:mask] == 32 }.returns([{ "id" => first.id }, { "id" => second.id }])
     get usage_url("npm", "lodash"), params: { kind: "development", file_kind: "lockfile" }
     assert_response :success
     assert_select "#repository_#{first.id} li", count: 1, text: /4\.1.*yarn.lock/
     assert_select "#repository_#{second.id}"
     assert_select "#repository_#{second.id} li", count: 0
+  end
+
+  test "each visible repository gets up to five matching declarations and its own overflow notice" do
+    ENV["CLICKHOUSE_HTML_USAGE"] = "*"
+    create(:package_usage)
+    large, exact = create_list(:repository, 2, private: false)
+    [large, exact].zip([9, 5]).each do |repo, size|
+      create(:dependency, repository: repo, manifest: create(:manifest, repository: repo), kind: "development")
+      size.times do |i|
+        manifest = create(:manifest, repository: repo, filepath: "pkg#{i}/package.json")
+        create(:dependency, repository: repo, manifest: manifest)
+      end
+    end
+    client = mock
+    ClickhouseClient.stubs(:from_env).returns(client)
+    client.expects(:query).once.returns([large, exact].map { |repo| { "id" => repo.id } })
+
+    fetched = []
+    record_rows = lambda do |event|
+      fetched << event.payload[:row_count] if event.payload[:sql].include?('FROM "dependencies"')
+    end
+    ActiveSupport::Notifications.subscribed(record_rows, "sql.active_record") do
+      get usage_url("npm", "lodash"), params: { kind: "runtime" }
+    end
+    assert_equal [11], fetched
+    assert_response :success
+    [large, exact].each do |repo|
+      assert_select "#repository_#{repo.id} li", count: 5
+      assert_select "#repository_#{repo.id} li", text: /pkg4\/package.json/
+    end
+    assert_select "#repository_#{large.id} p", text: /Showing the first 5/
+    assert_no_match(/Showing the first/, css_select("#repository_#{exact.id}").first.text)
+    assert_no_match(/pkg5/, response.body)
   end
 
   test "a snapshot with only private repositories has an empty visible list" do
@@ -118,10 +147,10 @@ class UsageControllerTest < ActionDispatch::IntegrationTest
     repo = create(:repository, private: true)
     client = mock
     ClickhouseClient.stubs(:from_env).returns(client)
-    client.expects(:query).with { |sql, _| sql.include?("count()") }.returns([{ "total" => 1 }])
     client.expects(:query).with { |sql, _| sql.include?("SELECT id") }.returns([{ "id" => repo.id }])
     get usage_url("npm", "lodash")
     assert_response :success
+    assert_no_match(/matching repositor/, response.body)
     assert_select ".repository", count: 0
     assert_select "p", text: "No visible repositories on this page."
   end
@@ -132,7 +161,7 @@ class UsageControllerTest < ActionDispatch::IntegrationTest
     ClickhouseClient.stubs(:from_env).returns(mock)
     get usage_url("npm", "lodash"), params: { host_name: "unknown.example", page: 2 }
     assert_response :success
-    assert_select "p", text: /0 matching repositories/
+    assert_select "p", text: "No visible repositories on this page."
     assert_select ".repository", count: 0
   end
 

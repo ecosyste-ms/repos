@@ -84,10 +84,14 @@
             </p>
           <% end %>
           <ul class="list-group list-group-flush">
-            <% declarations.each do |requirement, path| %>
+            <% shown = @listing ? declarations.take(UsageListing::DECLARATION_LIMIT) : declarations %>
+            <% shown.each do |requirement, path| %>
               <li class="list-group-item ps-0"><%= requirement %> <small class="text-muted"><%= path %></small></li>
             <% end %>
           </ul>
+          <% if shown.size < declarations.size %>
+            <p class="small text-muted">Showing the first <%= shown.size %> matching declarations.</p>
+          <% end %>
 
 
           <p class="card-subtitle mb-2 text-muted"><i><small>
