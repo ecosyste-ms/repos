@@ -1,5 +1,10 @@
 -- Pass the UUID returned by 1_build.sql as --param_candidate and set the minimum
 -- expected row counts with --param_min_rows and --param_min_critical.
+-- If publication stops, stop the builder and compare system.tables UUIDs.
+-- If the candidate UUID is still on the build table, retry publication or discard
+-- that verified unpublished candidate. If it is on the serving table and the build
+-- table still exists, finish only the DROP and RENAME below to retain the old data.
+-- If neither UUID matches, inspect both generations before taking any action.
 SELECT throwIf(count() != 1, 'Unexpected importance candidate')
 FROM system.tables WHERE database = currentDatabase() AND name = 'repository_importance_build'
   AND uuid = {candidate:UUID};

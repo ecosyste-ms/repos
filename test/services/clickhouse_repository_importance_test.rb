@@ -92,10 +92,81 @@ class ClickhouseRepositoryImportanceTest < ActiveSupport::TestCase
     assert_includes stale.response_body, "Unexpected importance candidate"
     incomplete = assert_raises(Faraday::ServerError) { publish(second, minimum: 100) }
     assert_includes incomplete.response_body, "Incomplete importance candidate"
+    blocked = assert_raises(Faraday::ServerError) { stage("1_build") }
+    assert_includes blocked.response_body, "Existing importance build requires inspection"
     assert_equal "0", execute("SELECT critical FROM repository_importance WHERE repository_id=1").body.strip
     publish(second)
     assert_equal "1", execute("SELECT critical FROM repository_importance WHERE repository_id=1").body.strip
     assert_equal "0", execute("SELECT critical FROM repository_importance_previous WHERE repository_id=1").body.strip
+  end
+
+  test "DEB derivatives share one upstream vote with Debian and Ubuntu" do
+    execute(%q{INSERT INTO registries (id,ecosystem,metadata) VALUES (6,'DEB','{"lifecycle":{"rolling":true}}')})
+    execute("INSERT INTO packages (id,registry_id,repository_id,clickhouse_upstream_repository_id,name) VALUES (30,6,6,4,'tool'),(31,6,6,3,'other'),(32,6,6,NULL,'unknown')")
+    publish(stage("1_build"))
+    assert_equal "3\t1\n4\t1\n", execute("SELECT repository_id,families FROM repository_importance WHERE repository_id IN (3,4,6) ORDER BY repository_id").body
+  end
+
+  test "zero percentiles require positive measurements and negative counts cannot inflate global rank" do
+    execute("INSERT INTO registries (id,ecosystem) VALUES (6,'npm')")
+    execute(<<~SQL)
+      INSERT INTO packages (id,registry_id,repository_id,name,downloads,dependent_packages_count,dependent_repos_count,rankings) VALUES
+        (30,6,2,'best',12,3,-2,'{"downloads":0,"dependent_packages_count":0}'),
+        (31,6,3,'missing',12,0,0,'{"downloads":0,"dependent_packages_count":0}'),
+        (32,6,6,'removed',12,3,0,'{"downloads":0,"dependent_packages_count":0}')
+    SQL
+    execute("INSERT INTO packages (id,registry_id,repository_id,status,_peerdb_version) VALUES (32,6,6,'removed',1)")
+    publish(stage("1_build"))
+    assert_equal "2\t0\t2\t1\t0\n", execute("SELECT repository_id,package_percent,reasons,score,top_one FROM repository_importance WHERE repository_id IN (2,3,6)").body
+  end
+
+  test "hosts at the threshold do not compete with the shared forge pool" do
+    execute("INSERT INTO hosts (id,name,kind) VALUES (3,'small.example','GitHub')")
+    execute("INSERT INTO repositories (id,full_name,host_id,stargazers_count) VALUES (12,'small/app',3,2)")
+    publish(stage("1_build", param_min_host: 4))
+    assert_equal "1", execute("SELECT high_attention FROM repository_importance WHERE repository_id=12").body.strip
+  end
+
+  test "missing hosts and an unresolved global cutoff stop a build" do
+    execute("INSERT INTO repositories (id,full_name,host_id,stargazers_count) VALUES (12,'small/app',3,2)")
+    error = assert_raises(Faraday::ServerError) { stage("1_build") }
+    assert_includes error.response_body, "Missing starred host"
+    execute("INSERT INTO hosts (id,name,kind) VALUES (3,'small.example','gitlab')")
+    execute("INSERT INTO repositories (id,full_name) SELECT number+1000,concat('empty/',toString(number)) FROM numbers(1000)")
+    error = assert_raises(Faraday::ServerError) { stage("1_build") }
+    assert_includes error.response_body, "Insufficient scored repositories"
+  end
+
+  test "an interrupted exchange preserves the old generation under the build name" do
+    first = stage("1_build")
+    publish(first)
+    stage("1_build")
+    execute("EXCHANGE TABLES repository_importance AND repository_importance_build")
+    assert_raises(Faraday::ServerError) { stage("1_build") }
+    assert_equal first, execute("SELECT uuid FROM system.tables WHERE database=currentDatabase() AND name='repository_importance_build'").body.strip
+  end
+
+  test "distribution packaging trees and future suites do not count as upstream inclusion" do
+    execute(<<~SQL)
+      INSERT INTO hosts (id,name,kind) VALUES (3,'salsa.debian.org','gitlab'),(4,'gitlab.archlinux.org','gitlab')
+    SQL
+    execute(<<~SQL)
+      INSERT INTO repositories (id,host_id,full_name) VALUES
+        (12,3,'team/tool'),(13,1,'conda-forge/project-feedstock'),(14,1,'flathub/org.example.App'),
+        (15,4,'archlinux/packaging/packages/tool'),(16,1,'other/future')
+    SQL
+    execute(<<~SQL)
+      INSERT INTO registries (id,ecosystem,metadata) VALUES
+        (6,'conda','{}'),(7,'flathub','{}'),(8,'arch','{"kind":"official"}'),
+        (9,'deb','{"lifecycle":{"release_date":"2098-01-01","support_end":"2099-01-01"}}')
+    SQL
+    execute(<<~SQL)
+      INSERT INTO packages (id,registry_id,repository_id,clickhouse_upstream_repository_id,name) VALUES
+        (30,2,6,12,'tool'),(31,6,13,NULL,'project'),(32,7,14,NULL,'org.example.App'),
+        (33,8,15,NULL,'tool'),(34,9,6,16,'future')
+    SQL
+    publish(stage("1_build"))
+    assert_equal "0", execute("SELECT count() FROM repository_importance WHERE repository_id BETWEEN 12 AND 16").body.strip
   end
 
   test "preserves usage when Go counts disagree or a consumer is missing" do

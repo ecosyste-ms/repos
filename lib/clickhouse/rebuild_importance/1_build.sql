@@ -1,5 +1,10 @@
 -- Run one builder at a time with clickhouse-client --multiquery --database analytics
 -- --param_source=repos_peerdb --param_packages=peerdb --param_repos=repos --param_min_host=500
+-- After an interrupted publication the build table may hold the old generation.
+-- Check its UUID against the publication request before retrying (see 2_publish.sql).
+SELECT throwIf(count() > 0, 'Existing importance build requires inspection')
+FROM system.tables WHERE database = currentDatabase() AND name = 'repository_importance_build';
+
 SET optimize_move_to_prewhere_if_final = 0, max_threads = 4, join_use_nulls = 0;
 
 CREATE TEMPORARY TABLE registries ENGINE = Memory AS
@@ -11,7 +16,7 @@ WITH lowerUTF8(ifNull(ecosystem, '')) AS family,
 SELECT id, family, if(family IN ('debian', 'ubuntu'), 'deb', family) AS lineage,
        family IN ('conda','adelie','fdroid','flathub','gentoo','guix','homebrew','ips','spack','vcpkg')
        OR (family = 'arch' AND JSONExtractString(ifNull(metadata, ''), 'kind') = 'official')
-       OR (family IN ('alpine','debian','freebsd','nixpkgs','openbsd','pkgsrc','postmarketos','rpm','ubuntu')
+       OR (family IN ('alpine','deb','debian','freebsd','nixpkgs','openbsd','pkgsrc','postmarketos','rpm','ubuntu')
            AND (JSONExtractBool(life, 'rolling') OR
                 ((released IS NULL OR released <= observation) AND empty(JSONExtractString(life, 'missing_since'))
                  AND support_end > observation))) AS distribution,
@@ -27,7 +32,7 @@ WITH JSONExtract(ifNull(rankings, ''), 'Tuple(downloads Nullable(Float64), depen
      arrayCount((r, n) -> isNotNull(r) AND n > 0, percentiles, amounts) >= 2 AS supported
 SELECT ifNull(repository_id, 0) AS rid, ifNull(clickhouse_upstream_repository_id, 0) AS upstream,
        ifNull(registry_id, 0) AS registry, ifNull(name, '') AS module,
-       ifNull(dependent_repos_count, 0) AS dr, ifNull(docker_downloads_count, 0) AS images,
+       greatest(ifNull(dependent_repos_count, 0), 0) AS dr, ifNull(docker_downloads_count, 0) AS images,
        toUInt8(ifNull(critical, false)) AS flagged,
        if(supported, arrayAvg(arrayMap(x -> assumeNotNull(x), usable)), 100.) AS pct
 FROM {packages:Identifier}.packages FINAL
@@ -86,8 +91,8 @@ FROM public_repos;
 
 CREATE TEMPORARY TABLE adoption ENGINE = MergeTree ORDER BY rid AS
 SELECT rid, max(dr) AS dependents, max(flagged) AS package_flag,
-       minOrNullIf(pct, pct > 0 AND pct < 10) AS usage_percent
-FROM active_packages WHERE rid > 0 AND (dr > 0 OR flagged OR (pct > 0 AND pct < 10))
+       minOrNullIf(pct, pct >= 0 AND pct < 10) AS usage_percent
+FROM active_packages WHERE rid > 0 AND (dr > 0 OR flagged OR (pct >= 0 AND pct < 10))
 GROUP BY rid;
 
 CREATE TEMPORARY TABLE metrics ENGINE = MergeTree ORDER BY rid AS
@@ -111,12 +116,12 @@ FROM metrics;
 -- Go usage alone can come entirely from sibling repositories.
 CREATE TEMPORARY TABLE go_modules ENGINE = MergeTree ORDER BY module AS
 WITH go AS (SELECT id FROM registries WHERE family = 'go')
-SELECT rid, module, dr, pct > 0 AND pct < 1 AS leader
+SELECT rid, module, dr, pct >= 0 AND pct < 1 AS leader
 FROM active_packages WHERE registry IN go AND rid IN (
     SELECT rid FROM active_packages
     WHERE rid IN (SELECT rid FROM metrics WHERE usage_leader AND NOT package_flag AND NOT high_attention AND families = 0)
     GROUP BY rid HAVING countIf(registry IN go AND images > 0) = 0
-       AND countIf(registry NOT IN go AND (dr > 0 OR (pct > 0 AND pct < 1))) = 0
+       AND countIf(registry NOT IN go AND (dr > 0 OR (pct >= 0 AND pct < 1))) = 0
 );
 
 CREATE TEMPORARY TABLE consumers ENGINE = MergeTree ORDER BY module AS
