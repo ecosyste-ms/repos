@@ -27,7 +27,7 @@ class ClickhouseDependentRepositoriesTest < ActiveSupport::TestCase
         _peerdb_is_deleted UInt8, _peerdb_version UInt64
       ) ENGINE = ReplacingMergeTree(_peerdb_version) ORDER BY id;
       CREATE TABLE manifests (
-        id Int64, repository_id Nullable(Int32), tag_id Nullable(Int32), kind Nullable(String),
+        id Int64, repository_id Nullable(Int32), tag_id Nullable(Int32), kind Nullable(String), filepath Nullable(String),
         _peerdb_is_deleted UInt8, _peerdb_version UInt64
       ) ENGINE = ReplacingMergeTree(_peerdb_version) ORDER BY id;
       CREATE TABLE dependencies (
@@ -157,6 +157,31 @@ class ClickhouseDependentRepositoriesTest < ActiveSupport::TestCase
 
   def dependents(name = "torch", **filters)
     ClickhouseDependentRepositories.new("PyPI", name, client: @client, **filters)
+  end
+
+  test "ignore exact dependency directories before combining flags and ranking packages" do
+    execute(<<~SQL)
+      INSERT INTO manifests (id, repository_id, kind, filepath) VALUES
+      (21, 1, 'manifest', 'node_modules/foo/package.json'),
+      (22, 2, 'manifest', 'app/bower_components/foo/bower.json'),
+      (23, 1, 'manifest', 'app/package.json'),
+      (24, 2, 'manifest', 'my_node_modules/package.json'),
+      (25, 3, 'manifest', 'Node_Modules/foo/package.json')
+    SQL
+    execute(<<~SQL)
+      INSERT INTO dependencies (id, manifest_id, ecosystem, package_name, kind) VALUES
+      (21, 21, 'npm', 'shared', 'development'),
+      (22, 22, 'bower', 'ignored', 'runtime'),
+      (23, 23, 'npm', 'shared', 'runtime'),
+      (24, 24, 'npm', 'shared', 'development'),
+      (25, 25, 'npm', 'shared', 'runtime')
+    SQL
+    rebuild
+
+    rows = @client.query("SELECT id, dependency_flags FROM dependent_repositories WHERE package_name = 'shared' ORDER BY id")
+    assert_equal [[1, 4], [2, 2], [3, 4]], rows.map { |row| row.values_at("id", "dependency_flags").map(&:to_i) }
+    assert_empty @client.query("SELECT package_name FROM usage_rankings WHERE ecosystem = 'bower'")
+    assert_equal 3, @client.query("SELECT dependents_count FROM usage_rankings WHERE package_name = 'shared'").sole["dependents_count"].to_i
   end
 
   test "one repository per package across live manifests, scoped to ecosystem and exact name" do
