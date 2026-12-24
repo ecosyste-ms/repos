@@ -146,7 +146,9 @@ class UsageControllerTest < ActionDispatch::IntegrationTest
   test "an unavailable snapshot does not return cached unfiltered results" do
     ENV["CLICKHOUSE_HTML_USAGE"] = "*"
     create(:package_usage)
-    ClickhouseClient.stubs(:from_env).raises(ClickhouseClient::Error)
+    client = mock
+    ClickhouseClient.stubs(:from_env).returns(client)
+    client.expects(:query).once.raises(Faraday::TimeoutError)
     get usage_url("npm", "lodash"), params: { kind: "development" }
     assert_response :service_unavailable
     assert_includes response.body, "temporarily unavailable"
