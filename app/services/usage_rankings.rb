@@ -1,5 +1,6 @@
 class UsageRankings
   Package = Data.define(:ecosystem, :name, :dependents_count)
+  RankedPackage = Data.define(:ecosystem, :name, :dependents_count, :rank)
   SORTS = { "dependents" => "popularity_rank", "name" => "name_rank" }.freeze
 
   attr_reader :counts
@@ -47,8 +48,12 @@ class UsageRankings
     SQL
     raise ClickhouseClient::Error, "Usage rankings changed during pagination" unless rows.size == pagy.in
 
-    rows.map do |row|
-      Package.new(ecosystem, row.fetch("package_name"), Integer(row.fetch("dependents_count")))
+    rows.each_with_index.filter_map do |row, index|
+      name = row.fetch("package_name")
+      # Rails cannot generate usage links for multiline names.
+      next if name.include?("\n")
+
+      RankedPackage.new(ecosystem, name, Integer(row.fetch("dependents_count")), pagy.from + index)
     end
   end
 end

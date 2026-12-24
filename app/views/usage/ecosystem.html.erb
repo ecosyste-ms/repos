@@ -20,9 +20,9 @@
     </div>
     <p class="text-muted">Counts come from the weekly snapshot. Repository lists exclude hidden repositories.</p>
     <ol class="list-group mb-3" start="<%= @pagy.from %>">
-      <% @package_usages.each_with_index do |usage, index| %>
+      <% @package_usages.each do |usage| %>
         <li class="list-group-item d-flex align-items-center gap-3">
-          <span class="text-muted"><%= number_with_delimiter(@pagy.from + index) %></span>
+          <span class="text-muted"><%= number_with_delimiter(usage.rank) %></span>
           <%= link_to usage.name, usage_path(usage.ecosystem, usage.name), class: "flex-grow-1 text-break" %>
           <span class="text-muted text-end"><%= pluralize(number_with_delimiter(usage.dependents_count), "dependent repository") %></span>
         </li>
