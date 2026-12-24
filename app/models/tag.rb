@@ -178,10 +178,11 @@ class Tag < ApplicationRecord
     deps = dependencies.map do |dep|
       ecosystem = manifest.ecosystem
       next unless dep.is_a?(Hash)
-      next unless dep[:name].present?
+      name = Dependency.package_name_for_import(dep[:name])
+      next unless name
       {
         manifest_id: manifest.id,
-        package_name: dep[:name].to_s.strip[0..255],
+        package_name: name,
         ecosystem: ecosystem,
         requirements: dep[:requirement],
         kind: dep[:type],

@@ -351,10 +351,11 @@ class Repository < ApplicationRecord
     dependencies = Array(m[:dependencies]).compact.map(&:with_indifferent_access).uniq { |dep| [dep[:name].try(:strip), dep[:requirement], dep[:type]] }
 
     deps = dependencies.filter_map do |dep|
-      next unless dep[:name].present?
+      name = Dependency.package_name_for_import(dep[:name])
+      next unless name
       {
         manifest_id: manifest.id,
-        package_name: dep[:name].to_s.strip[0..255],
+        package_name: name,
         ecosystem: manifest.ecosystem,
         requirements: dep[:requirement],
         kind: dep[:type],
