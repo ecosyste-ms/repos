@@ -59,7 +59,7 @@ class RankedUsageTest < ActionDispatch::IntegrationTest
     end
   end
 
-  test "ranked pages skip control characters and preserve punctuation and ranks" do
+  test "ranked pages skip multiline names and preserve punctuation and ranks" do
     expect_counts(2)
     names = ["#ansi-styles", "-", "@scope/pkg", "bad\rname", "bad\tname", "invalid\nfragment", "valid"]
     rows = names.map do |name|
@@ -71,16 +71,33 @@ class RankedUsageTest < ActionDispatch::IntegrationTest
     get ecosystem_usage_url("npm"), params: filters
     assert_response :success
     assert_select "li.list-group-item a" do |links|
-      assert_equal ["#ansi-styles", "-", "@scope/pkg", "valid"], links.map(&:text)
+      assert_equal names.excluding("invalid\nfragment"), links.map(&:text)
     end
     assert_select "li.list-group-item a[href=?]", "/usage/npm/%23ansi-styles"
     assert_select "li.list-group-item:last-child span:first-child", text: "7"
 
     get api_v1_ecosystem_usage_url("npm"), params: filters
     assert_response :success
-    assert_equal ["#ansi-styles", "-", "@scope/pkg", "valid"], response.parsed_body.pluck("name")
+    assert_equal names.excluding("invalid\nfragment"), response.parsed_body.pluck("name")
     assert_equal "/api/v1/usage/npm/%23ansi-styles", URI(response.parsed_body.first.fetch("package_usage_url")).path
     assert_includes response.headers["Link"], 'rel="next"'
+  end
+
+  test "an empty ranked API page still links to the next snapshot rank" do
+    expect_counts(2)
+    ["bad\nname", "valid"].each_with_index do |name, index|
+      @client.expects(:query).with { |sql, args|
+        sql.include?("ORDER BY popularity_rank") && args[:first] == index + 1 && args[:last] == index + 1
+      }.returns([{ "package_name" => name, "dependents_count" => 1 }])
+    end
+
+    get api_v1_ecosystem_usage_url("npm"), params: { per_page: 1 }
+    assert_response :success
+    assert_equal [], response.parsed_body
+    assert_equal ["10001", "10001"], response.headers.values_at("Total-Count", "Total-Pages")
+    get response.headers.fetch("Link")[/<([^>]+)>; rel="next"/, 1]
+    assert_response :success
+    assert_equal "valid", response.parsed_body.sole.fetch("name")
   end
 
   test "a snapshot package links to visible HTML dependents without a usage record" do

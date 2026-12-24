@@ -155,7 +155,7 @@ paths:
     get:
       summary: "Get package usage for an ecosystem"
       operationId: "usageEcosystem"
-      description: Packages with at least one dependent repository in the weekly snapshot. Equal counts are ordered by package name. Use the Total-Pages header to browse beyond page 100.
+      description: Packages with at least one dependent repository in the weekly snapshot. Equal counts are ordered by package name. Names containing a line feed are omitted, but still count toward Total-Count and Total-Pages. A page can be short or empty. Use Total-Pages to continue through the snapshot, including beyond page 100.
       parameters:
         - name: sort
           in: query

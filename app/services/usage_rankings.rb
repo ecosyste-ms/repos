@@ -51,7 +51,7 @@ class UsageRankings
     rows.each_with_index.filter_map do |row, index|
       name = row.fetch("package_name")
       # Rails cannot generate usage links for multiline names.
-      next if name.match?(/[[:cntrl:]]/)
+      next if name.include?("\n")
 
       RankedPackage.new(ecosystem, name, Integer(row.fetch("dependents_count")), pagy.from + index)
     end
