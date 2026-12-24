@@ -3,6 +3,11 @@ require "timeout"
 class ClickhouseDependentRepositories
   MAX_CANDIDATES = 200_000
   RETRY_TIMEOUT = 2.0
+  RETRY_WINDOW = 7.seconds
+
+  def self.retry_deadline
+    Process.clock_gettime(Process::CLOCK_MONOTONIC) + RETRY_WINDOW.to_f
+  end
 
   class InvalidFilter < ArgumentError; end
 
@@ -67,6 +72,10 @@ class ClickhouseDependentRepositories
       @params[:stars] = integer_filter(min_stars)
       @conditions << "stargazers_count >= {stars:Int64}"
     end
+  end
+
+  def unfiltered
+    self.class.new(@params.fetch(:ecosystem), @params.fetch(:package), client: @client)
   end
 
   def declaration_mask(kind, file_kind)

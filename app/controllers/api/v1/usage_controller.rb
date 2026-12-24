@@ -1,6 +1,4 @@
 class Api::V1::UsageController < Api::V1::ApplicationController
-  DEPENDENT_RETRY_WINDOW = 7.seconds
-
   before_action :reject_deep_pagination
 
   def index
@@ -86,7 +84,7 @@ class Api::V1::UsageController < Api::V1::ApplicationController
   end
 
   def load_clickhouse_dependents
-    retry_deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + DEPENDENT_RETRY_WINDOW.to_f
+    retry_deadline = ClickhouseDependentRepositories.retry_deadline
     # ClickHouse folds ecosystem names, but the API requires an exact match.
     mixed_case = params[:ecosystem] != params[:ecosystem].downcase
     verify_usage_exists! if mixed_case
