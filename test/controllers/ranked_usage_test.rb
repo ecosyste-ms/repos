@@ -59,6 +59,30 @@ class RankedUsageTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test "ranked pages skip control characters and preserve punctuation and ranks" do
+    expect_counts(2)
+    names = ["#ansi-styles", "-", "@scope/pkg", "bad\rname", "bad\tname", "invalid\nfragment", "valid"]
+    rows = names.map do |name|
+      { "package_name" => name, "dependents_count" => 1 }
+    end
+    @client.expects(:query).twice.with { |sql, _| sql.include?("ORDER BY name_rank") }.returns(rows)
+    filters = { sort: "name", per_page: names.size }
+
+    get ecosystem_usage_url("npm"), params: filters
+    assert_response :success
+    assert_select "li.list-group-item a" do |links|
+      assert_equal ["#ansi-styles", "-", "@scope/pkg", "valid"], links.map(&:text)
+    end
+    assert_select "li.list-group-item a[href=?]", "/usage/npm/%23ansi-styles"
+    assert_select "li.list-group-item:last-child span:first-child", text: "7"
+
+    get api_v1_ecosystem_usage_url("npm"), params: filters
+    assert_response :success
+    assert_equal ["#ansi-styles", "-", "@scope/pkg", "valid"], response.parsed_body.pluck("name")
+    assert_equal "/api/v1/usage/npm/%23ansi-styles", URI(response.parsed_body.first.fetch("package_usage_url")).path
+    assert_includes response.headers["Link"], 'rel="next"'
+  end
+
   test "a snapshot package links to visible HTML dependents without a usage record" do
     repo = create(:repository, private: false)
     expect_counts(1)
