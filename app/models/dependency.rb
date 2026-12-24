@@ -11,6 +11,13 @@ class Dependency < ApplicationRecord
 
   delegate :filepath, to: :manifest
 
+  def self.package_name_for_import(value)
+    return if value.blank?
+
+    name = value.to_s.strip
+    name[0..255] unless name.include?("\n")
+  end
+
   def package_usage
     @package_usage ||= PackageUsage.where(ecosystem: ecosystem, name: package_name).first
   end
