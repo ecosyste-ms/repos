@@ -37,6 +37,8 @@ INNER JOIN (
            multiIf(kind = 'manifest', 0, kind = 'lockfile', 4, 8) AS file_offset
     FROM manifests FINAL
     WHERE _peerdb_is_deleted = 0 AND tag_id IS NULL AND repository_id IS NOT NULL
+      AND position(concat('/', ifNull(filepath, '')), '/node_modules/') = 0
+      AND position(concat('/', ifNull(filepath, '')), '/bower_components/') = 0
 ) AS m ON d.manifest_key = m.id;
 
 RENAME TABLE edges_building TO edges;
