@@ -159,5 +159,18 @@ class TagTest < ActiveSupport::TestCase
 
       assert_equal [@repository.id], Dependency.where(manifest_id: tag.manifests.select(:id)).pluck(:repository_id)
     end
+
+    should 'replace dependencies when a nil-sha manifest changes' do
+      manifest = { ecosystem: 'npm', kind: 'manifest', path: 'package.json', sha: nil,
+                   dependencies: [{ name: 'left-pad', requirement: '^1.0.0', type: 'runtime' }] }
+      @tag.sync_manifest(manifest)
+      observation_id = Dependency.pick(:id)
+
+      @tag.sync_manifest(manifest)
+      assert_equal observation_id, Dependency.pick(:id)
+
+      @tag.sync_manifest(manifest.merge(dependencies: [{ name: 'left-pad', requirement: '^2.0.0', type: 'runtime' }]))
+      assert_equal '^2.0.0', Dependency.pick(:requirements)
+    end
   end
 end

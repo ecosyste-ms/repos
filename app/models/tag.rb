@@ -168,28 +168,36 @@ class Tag < ApplicationRecord
   def sync_manifest(m)
     args = {ecosystem: (m[:platform] || m[:ecosystem]), kind: m[:kind], filepath: m[:path], sha: m[:sha]}
 
-    unless manifests.find_by(args)
-      manifest = manifests.create(args)
-      return if m[:dependencies].nil?
-      dependencies = m[:dependencies].compact.map(&:with_indifferent_access).uniq{|dep| [dep[:name].try(:strip), dep[:requirement], dep[:type]]}
+    manifest = manifests.find_by(args)
+    return if manifest && args[:sha].present?
 
-      deps = dependencies.map do |dep|
-        ecosystem = manifest.ecosystem
-        next unless dep.is_a?(Hash)
-        next unless dep[:name].present?
-        {
-          manifest_id: manifest.id,
-          package_name: dep[:name].to_s.strip[0..255],
-          ecosystem: ecosystem,
-          requirements: dep[:requirement],
-          kind: dep[:type],
-          repository_id: repository_id,
-          direct: manifest.kind == 'manifest',
-          created_at: Time.now,
-          updated_at: Time.now
-        }
-      end.compact
+    manifest ||= manifests.create(args)
+    return if m[:dependencies].nil?
+    dependencies = m[:dependencies].compact.map(&:with_indifferent_access).uniq{|dep| [dep[:name].try(:strip), dep[:requirement], dep[:type]]}
 
+    deps = dependencies.map do |dep|
+      ecosystem = manifest.ecosystem
+      next unless dep.is_a?(Hash)
+      next unless dep[:name].present?
+      {
+        manifest_id: manifest.id,
+        package_name: dep[:name].to_s.strip[0..255],
+        ecosystem: ecosystem,
+        requirements: dep[:requirement],
+        kind: dep[:type],
+        repository_id: repository_id,
+        direct: manifest.kind == 'manifest',
+        created_at: Time.now,
+        updated_at: Time.now
+      }
+    end.compact
+
+    columns = [:package_name, :requirements, :kind, :direct]
+    existing = Dependency.where(manifest_id: manifest.id).pluck(*columns)
+    return if existing.to_set == deps.map { |dep| dep.values_at(*columns) }.to_set
+
+    transaction do
+      Dependency.where(manifest_id: manifest.id).delete_all
       Dependency.insert_all(deps) if deps.any?
     end
   end
