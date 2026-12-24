@@ -95,7 +95,7 @@ class ClickhouseDependentRepositoriesTest < ActiveSupport::TestCase
     page = Pagy.new(count: 3, page: 1, limit: 3)
     assert_equal [["torch", 3], ["Torch", 1], ["apple", 1]],
       ranks.packages("pypi", page, "dependents").map { |pkg| [pkg.name, pkg.dependents_count] }
-    assert_equal %w[Torch apple torch], ranks.packages("pypi", page, "name").map(&:name)
+    assert_equal %w[apple Torch torch], ranks.packages("pypi", page, "name").map(&:name)
 
     execute("INSERT INTO #{@mirror}.dependencies (id, manifest_id, ecosystem, package_name) VALUES (78, 11, 'npm', 'another')")
     rebuild

@@ -12,7 +12,7 @@ class Api::V1::UsageController < Api::V1::ApplicationController
 
   def ecosystem
     @ecosystem = params[:ecosystem]
-    return ranked_ecosystem if UsageRankings.enabled?
+    return ranked_ecosystem(fallback_sort: true) if UsageRankings.enabled?
 
     @scope = PackageUsage.where(ecosystem: @ecosystem).order(PackageUsage.usage_order)
     @pagy, @package_usages = pagy_countless(@scope)

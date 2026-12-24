@@ -84,7 +84,7 @@ class RankedUsageTest < ActionDispatch::IntegrationTest
   end
 
   test "invalid options and unavailable rankings never return the stale list" do
-    invalid = [{ sort: "bad" }, { per_page: ["2"] }]
+    invalid = [{ sort: ["bad"] }, { per_page: ["2"] }]
     [0, -1, "abc"].each { |value| invalid.push({ page: value }, { per_page: value }) }
     invalid.each do |filters|
       get api_v1_ecosystem_usage_url("npm"), params: filters
@@ -97,6 +97,53 @@ class RankedUsageTest < ActionDispatch::IntegrationTest
       assert_includes response.headers["Cache-Control"], "no-store"
       assert_nil response.headers["CDN-Cache-Control"]
     end
+  end
+
+  test "unknown API sorts use popularity while HTML rejects invalid options" do
+    expect_counts(1)
+    @client.expects(:query).with { |sql, _| sql.include?("ORDER BY popularity_rank") }
+      .returns([{ "package_name" => "debug", "dependents_count" => 12 }])
+    get api_v1_ecosystem_usage_url("npm"), params: { sort: "dependents_count", per_page: 1 }
+    assert_response :success
+    assert_equal "debug", response.parsed_body.sole["name"]
+
+    get ecosystem_usage_url("npm"), params: { sort: "bad" }
+    assert_response :bad_request
+    assert_equal "text/plain", response.media_type
+  end
+
+  test "a ranked package with only hidden repositories has an empty HTML list" do
+    hidden = create(:repository, private: true)
+    @client.expects(:query).returns([{ "id" => hidden.id }])
+    @client.expects(:query).with { |sql, _| sql.include?("count() AS total") }.returns([{ "total" => 1 }])
+    get usage_url("npm", "example")
+    assert_response :success
+    assert_includes response.body, "No visible repositories on this page."
+    assert_not_includes response.body, hidden.full_name
+
+    @client.expects(:query).twice.returns([]).then.returns([{ "total" => 0 }])
+    get usage_url("npm", "absent")
+    assert_response :not_found
+  end
+
+  test "only the API ecosystem list lifts the page cap" do
+    [api_v1_usage_index_url, api_v1_usage_url("npm", "example")].each do |url|
+      get url, params: { page: 101 }
+      assert_response :bad_request
+    end
+    get api_v1_usage_url("NPM", "example")
+    assert_response :not_found
+  end
+
+  test "HTML ecosystem and API package failures are uncached" do
+    @client.expects(:query).twice.raises(Faraday::TimeoutError)
+    get ecosystem_usage_url("npm")
+    assert_response :service_unavailable
+    assert_equal "text/plain", response.media_type
+    assert_includes response.headers["Cache-Control"], "no-store"
+    get api_v1_usage_url("npm", "example")
+    assert_response :service_unavailable
+    assert_includes response.headers["Cache-Control"], "no-store"
   end
 
   test "a stale usage alone cannot make a package appear in the snapshot" do

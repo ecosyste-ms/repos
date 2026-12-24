@@ -73,7 +73,7 @@ INSERT INTO rankings
 SELECT (SELECT uuid FROM system.tables WHERE database = {scratch:String} AND name = 'candidate'),
        ecosystem, package_name, n,
        row_number() OVER (PARTITION BY ecosystem ORDER BY n DESC, package_name),
-       row_number() OVER (PARTITION BY ecosystem ORDER BY package_name)
+       row_number() OVER (PARTITION BY ecosystem ORDER BY lowerUTF8(package_name), package_name)
 FROM (SELECT ecosystem, package_name, count() AS n FROM candidate GROUP BY ecosystem, package_name)
 SETTINGS force_optimize_projection = 1, optimize_aggregation_in_order = 1;
 

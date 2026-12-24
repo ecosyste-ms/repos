@@ -159,7 +159,7 @@ paths:
       parameters:
         - name: sort
           in: query
-          description: Sort by descending dependent repository count or ascending package name.
+          description: Sort by descending dependent repository count or by name ignoring case. Unrecognised values use the default order.
           schema:
             type: string
             enum: [dependents, name]
@@ -201,7 +201,7 @@ paths:
                 items:
                   $ref: '#/components/schemas/PackageUsage'
         400:
-          description: Invalid sort or pagination parameters
+          description: Invalid pagination parameters or a non-string sort value
         503:
           description: Usage rankings are unavailable
   /usage/{ecosystem}/{package}:
@@ -1452,6 +1452,7 @@ components:
           type: string
         dependents_count:
           type: integer
+          description: The weekly snapshot counts repositories before visibility checks. The list may show fewer repositories or be empty.
         package_usage_url:
           type: string
         dependencies_url:

@@ -3,12 +3,13 @@ module RankedUsage
     with_rankings { @ecosystems = UsageRankings.new.counts.to_a }
   end
 
-  def ranked_ecosystem
+  def ranked_ecosystem(fallback_sort: false)
     if %i[page per_page sort].any? { |key| params.key?(key) && !params[key].is_a?(String) }
       return ranking_error(:bad_request)
     end
 
     @sort = params[:sort].presence || "dependents"
+    @sort = "dependents" if fallback_sort && !UsageRankings::SORTS.key?(@sort)
     page = pagy_get_page({})
     limit = pagy_get_limit({})
     return ranking_error(:bad_request) unless UsageRankings::SORTS.key?(@sort) && page.positive? && limit.positive?

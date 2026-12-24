@@ -18,6 +18,7 @@
         <% end %>
       </div>
     </div>
+    <p class="text-muted">Counts come from the weekly snapshot. Repository lists exclude hidden repositories.</p>
     <ol class="list-group mb-3" start="<%= @pagy.from %>">
       <% @package_usages.each_with_index do |usage, index| %>
         <li class="list-group-item d-flex align-items-center gap-3">
