@@ -49,7 +49,7 @@ class DependencyCleanupTest < ActiveSupport::TestCase
     @repository.update_column(:dependency_job_id, "existing")
     assert_equal "in_progress", report.sole["action"]
     @repository.manifests.first.dependencies.delete_all
-    assert_empty report
+    assert_equal "clean", report.sole["action"]
   end
 
   test "ignore tag history and repositories outside the requested set" do
@@ -62,7 +62,34 @@ class DependencyCleanupTest < ActiveSupport::TestCase
 
     ENV["ENQUEUE"] = "1"
     ParseDependenciesWorker.expects(:perform_async).never
-    assert_empty report
+    assert_equal "clean", report.sole["action"]
+  end
+
+  test "preview distinguishes missing IDs from clean repositories" do
+    missing_id = @repository.id + 1
+    ENV["REPOSITORY_IDS"] = [missing_id, @repository.id, missing_id].join(",")
+    assert_equal [[@repository.id, "clean"], [missing_id, "not_found"]],
+      report.map { |row| row.values_at("repository_id", "action") }.sort
+  end
+
+  test "a fresh parse removes comment words and keeps valid dependencies and tag history" do
+    add("PKGBUILD", "alpm", "python-jinja", "#", "required", "by", "shaderc")
+    tag = create(:tag, repository: @repository)
+    history = create(:manifest, repository: nil, tag: tag, filepath: "PKGBUILD")
+    old = create(:dependency, repository: @repository, manifest: history, ecosystem: "alpm", package_name: "historic")
+    deps = %w[python-jinja shaderc].map { |name| { name: name, requirement: "*", type: "build" } }
+    manifest = { ecosystem: "alpm", path: "PKGBUILD", kind: "manifest", dependencies: deps }
+    stub_request(:post, "#{PARSER_DOMAIN}/api/v1/jobs").with(query: { url: @repository.download_url })
+      .to_return(body: { status: "complete", results: { manifests: [manifest] } }.to_json)
+
+    ENV["ENQUEUE"] = "1"
+    ParseDependenciesWorker.expects(:perform_async).once.with(@repository.id).returns("job")
+    assert_equal "queued", report.sole["action"]
+    ParseDependenciesWorker.new.perform(@repository.id)
+
+    assert_equal %w[python-jinja shaderc], @repository.manifests.reload.sole.dependencies.pluck(:package_name).sort
+    assert_equal old.id, tag.manifests.reload.sole.dependencies.sole.id
+    assert_equal "clean", report.sole["action"]
   end
 
   test "flag manifests with a stored SHA for manual review" do

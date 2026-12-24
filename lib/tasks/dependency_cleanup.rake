@@ -5,11 +5,13 @@ namespace :dependencies do
     raise ArgumentError, "Provide repository IDs" if ids.empty?
 
     enqueue = ENV["ENQUEUE"] == "1"
+    missing = ids.to_set
     Repository.where(id: ids).find_each(batch_size: 100) do |repository|
+      missing.delete(repository.id)
       matches = DependencyImportAudit.new(repository).matches
-      next if matches.empty?
-
-      action = if repository.dependency_job_id.present?
+      action = if matches.empty?
+        "clean"
+      elsif repository.dependency_job_id.present?
         "in_progress"
       elsif matches.any? { |row| row[:has_sha] }
         "check_sha"
@@ -21,6 +23,10 @@ namespace :dependencies do
         "not_queued"
       end
       puts JSON.generate(repository_id: repository.id, action: action, manifests: matches)
+    end
+
+    missing.each do |id|
+      puts JSON.generate(repository_id: id, action: "not_found", manifests: [])
     end
   end
 end
