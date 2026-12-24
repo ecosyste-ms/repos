@@ -1,9 +1,10 @@
 -- Run one builder at a time with clickhouse-client --multiquery --database analytics
 -- --param_source=repos_peerdb --param_packages=peerdb --param_repos=repos --param_min_host=500
--- After an interrupted publication the build table may hold the old generation.
+-- After an interrupted publication the publishing table may hold the old generation.
 -- Check its UUID against the publication request before retrying (see 2_publish.sql).
 SELECT throwIf(count() > 0, 'Existing importance build requires inspection')
-FROM system.tables WHERE database = currentDatabase() AND name = 'repository_importance_build';
+FROM system.tables WHERE database = currentDatabase()
+  AND name IN ('repository_importance_build', 'repository_importance_publishing');
 
 SET optimize_move_to_prewhere_if_final = 0, max_threads = 4, join_use_nulls = 0;
 

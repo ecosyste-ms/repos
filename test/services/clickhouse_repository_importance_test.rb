@@ -54,6 +54,7 @@ class ClickhouseRepositoryImportanceTest < ActiveSupport::TestCase
   def stage(file, params = {})
     session = SecureRandom.hex(8)
     Rails.root.join("lib/clickhouse/rebuild_importance", "#{file}.sql").read.split(";").reject(&:blank?).map do |sql|
+      yield sql if block_given?
       @admin.post do |request|
         request.params.update(database: @database, session_id: session, param_source: @database,
                               param_packages: @database, param_repos: @database, param_min_host: 500, **params)
@@ -62,8 +63,41 @@ class ClickhouseRepositoryImportanceTest < ActiveSupport::TestCase
     end.last.strip
   end
 
-  def publish(uuid, minimum: 1)
-    stage("2_publish", param_candidate: uuid, param_min_rows: minimum, param_min_critical: 1)
+  def publish(uuid, minimum: 1, &block)
+    stage("2_publish", param_candidate: uuid, param_min_rows: minimum, param_min_critical: 1, &block)
+  end
+
+  def generation(table)
+    execute("SELECT uuid FROM system.tables WHERE database=currentDatabase() AND name='#{table}'").body.strip
+  end
+
+  test "only one publisher can exchange the same validated generation" do
+    first = stage("1_build")
+    publish(first)
+    second = stage("1_build")
+    assert_raises(Faraday::Error) do
+      publish(second) do |sql|
+        publish(second) if sql.include?("RENAME TABLE repository_importance_build TO")
+      end
+    end
+    assert_equal second, generation("repository_importance")
+    assert_equal first, generation("repository_importance_previous")
+  end
+
+  test "a delayed publisher cannot exchange a subsequent candidate" do
+    first = stage("1_build")
+    next_uuid = nil
+    error = assert_raises(Faraday::ServerError) do
+      publish(first) do |sql|
+        next unless sql.include?("RENAME TABLE repository_importance_build TO")
+
+        publish(first)
+        next_uuid = stage("1_build")
+      end
+    end
+    assert_includes error.response_body, "Unexpected claimed importance candidate"
+    assert_equal first, generation("repository_importance")
+    assert_equal next_uuid, generation("repository_importance_publishing")
   end
 
   test "keeps internal Go usage interesting, counts distribution lineages and includes star ties" do
@@ -137,13 +171,14 @@ class ClickhouseRepositoryImportanceTest < ActiveSupport::TestCase
     assert_includes error.response_body, "Insufficient scored repositories"
   end
 
-  test "an interrupted exchange preserves the old generation under the build name" do
+  test "an interrupted exchange preserves the old generation under the publishing name" do
     first = stage("1_build")
     publish(first)
-    stage("1_build")
-    execute("EXCHANGE TABLES repository_importance AND repository_importance_build")
+    second = stage("1_build")
+    publish(second) { |sql| break if sql.include?("DROP TABLE IF EXISTS repository_importance_previous") }
     assert_raises(Faraday::ServerError) { stage("1_build") }
-    assert_equal first, execute("SELECT uuid FROM system.tables WHERE database=currentDatabase() AND name='repository_importance_build'").body.strip
+    assert_equal first, generation("repository_importance_publishing")
+    assert_equal second, generation("repository_importance")
   end
 
   test "distribution packaging trees and future suites do not count as upstream inclusion" do
