@@ -306,7 +306,7 @@ class Repository < ApplicationRecord
     if ["complete", "error"].include?(json["status"])
       if json["status"] == "complete"
         transaction do
-          lock! if RepositoryUsage.writes_enabled?(id)
+          lock!
           new_manifests = json["results"].to_h.with_indifferent_access["manifests"]
           changed = usage_updated_at.nil?
 
@@ -347,6 +347,7 @@ class Repository < ApplicationRecord
 
     created = manifest.nil?
     manifest ||= manifests.create!(args)
+    return created if m[:dependencies].nil?
     dependencies = Array(m[:dependencies]).compact.map(&:with_indifferent_access).uniq { |dep| [dep[:name].try(:strip), dep[:requirement], dep[:type]] }
 
     deps = dependencies.filter_map do |dep|

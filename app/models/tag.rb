@@ -196,8 +196,10 @@ class Tag < ApplicationRecord
     existing = Dependency.where(manifest_id: manifest.id).pluck(*columns)
     return if existing.to_set == deps.map { |dep| dep.values_at(*columns) }.to_set
 
-    Dependency.where(manifest_id: manifest.id).delete_all
-    Dependency.insert_all(deps) if deps.any?
+    transaction do
+      Dependency.where(manifest_id: manifest.id).delete_all
+      Dependency.insert_all(deps) if deps.any?
+    end
   end
 
   def delete_old_manifests(new_manifests)
