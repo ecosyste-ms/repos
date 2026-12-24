@@ -1,5 +1,13 @@
 -- Stage 4 of 4: build the candidate, validate it, publish and clean up.
--- If this stage fails, check whether EXCHANGE TABLES ran before retrying.
+-- If publication stops between exchanges, keep the builder stopped and preserve scratch.
+-- Check system.tables for the old serving UUID (build.serving) on the scratch candidate.
+-- For a zero UUID, check for an empty placeholder instead. In the scratch database,
+-- SELECT DISTINCT generation FROM rankings must return only the UUID of the serving
+-- dependent_repositories table. Stop on any mismatch.
+-- To finish, run only the usage_rankings exchange. Verify the serving generation
+-- against dependent_repositories before continuing with the _previous tables and cleanup.
+-- To roll back instead, reverse only the dependent_repositories exchange and verify
+-- the old pair. On first publication this restores empty placeholders.
 SET max_threads = 6, max_memory_usage = 80000000000,
     max_bytes_ratio_before_external_sort = 0, max_bytes_ratio_before_external_group_by = 0,
     max_bytes_before_external_sort = 8000000000, max_bytes_before_external_group_by = 40000000000,

@@ -208,7 +208,7 @@ paths:
     get:
       summary: "Get package usage for a package"
       operationId: "usagePackage"
-      description: The dependent repository count comes from the same weekly snapshot as the ecosystem list.
+      description: The count comes directly from the published dependent repositories table. During a weekly refresh, a package count can be available while the ecosystem list returns 503.
       parameters:
         - name: ecosystem
           in: path
@@ -232,7 +232,7 @@ paths:
         404:
           description: No dependent repositories for this package in the snapshot
         503:
-          description: Usage rankings are unavailable
+          description: The dependent repository count is unavailable
   /usage/{ecosystem}/{package}/dependencies:
     get:
       summary: "Get dependencies for a package"

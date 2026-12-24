@@ -84,7 +84,9 @@ class RankedUsageTest < ActionDispatch::IntegrationTest
   end
 
   test "invalid options and unavailable rankings never return the stale list" do
-    [{ page: 0 }, { sort: "bad" }, { per_page: ["2"] }].each do |filters|
+    invalid = [{ sort: "bad" }, { per_page: ["2"] }]
+    [0, -1, "abc"].each { |value| invalid.push({ page: value }, { per_page: value }) }
+    invalid.each do |filters|
       get api_v1_ecosystem_usage_url("npm"), params: filters
       assert_response :bad_request
     end
