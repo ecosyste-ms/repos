@@ -87,6 +87,26 @@ class ClickhouseDependentRepositoriesTest < ActiveSupport::TestCase
     STAGES.each_key { |name| run_stage(name) }
   end
 
+  test "published rankings deduplicate repositories and retain both orderings across rebuilds" do
+    execute("INSERT INTO #{@mirror}.dependencies (id, manifest_id, ecosystem, package_name) VALUES (77, 11, 'pypi', 'apple')")
+    rebuild
+    ranks = UsageRankings.new(client: @client)
+    assert_equal({ "pypi" => 3, "npm" => 1 }, ranks.counts)
+    page = Pagy.new(count: 3, page: 1, limit: 3)
+    assert_equal [["torch", 3], ["Torch", 1], ["apple", 1]],
+      ranks.packages("pypi", page, "dependents").map { |pkg| [pkg.name, pkg.dependents_count] }
+    assert_equal %w[apple Torch torch], ranks.packages("pypi", page, "name").map(&:name)
+
+    execute("INSERT INTO #{@mirror}.dependencies (id, manifest_id, ecosystem, package_name) VALUES (78, 11, 'npm', 'another')")
+    rebuild
+    assert_equal 2, UsageRankings.new(client: @client).counts["npm"]
+    assert_raises(ClickhouseClient::Error) { ranks.packages("pypi", page, "name") }
+    execute("EXCHANGE TABLES #{@serving}.dependent_repositories AND #{@serving}.dependent_repositories_previous")
+    assert_raises(ClickhouseClient::Error) { UsageRankings.new(client: @client) }
+    execute("EXCHANGE TABLES #{@serving}.usage_rankings AND #{@serving}.usage_rankings_previous")
+    assert_equal ranks.counts, UsageRankings.new(client: @client).counts
+  end
+
   test "resuming uses the original edges and cleans up interrupted work" do
     run_stage("1_clones")
     execute("CREATE TABLE #{@scratch}.edges_building (id Int64) ENGINE=Memory")

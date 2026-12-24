@@ -1,19 +1,32 @@
 class UsageController < ApplicationController
+  include RankedUsage
+
   MAX_PAGES = 100
 
   def index
+    return ranked_index if UsageRankings.enabled?
+
     @ecosystems = PackageUsage.ecosystem_counts
     expires_in 1.day, public: true
   end
 
   def ecosystem
     @ecosystem = params[:ecosystem]
+    return ranked_ecosystem if UsageRankings.enabled?
+
     @scope = PackageUsage.where(ecosystem: @ecosystem).select('ecosystem,name,dependents_count,package').order('dependents_count DESC')
     @pagy, @package_usages = pagy_countless(@scope, max_pages: MAX_PAGES)
     expires_in 1.day, public: true
   end
 
   def show
+    if UsageRankings.enabled?
+      raise ActiveRecord::RecordNotFound unless params[:ecosystem] == params[:ecosystem].downcase
+
+      @package_usage = PackageUsage.new(ecosystem: params[:ecosystem], name: params[:name], package: nil)
+      return show_repositories
+    end
+
     @package_usage = PackageUsage.find_or_initialize_by(ecosystem: params[:ecosystem], name: params[:name])
     if @package_usage.new_record? && params[:ecosystem] != params[:ecosystem].downcase
       raise ActiveRecord::RecordNotFound

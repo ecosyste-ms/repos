@@ -7,6 +7,29 @@
     <%= @ecosystem %>
   </h1>
 
-  <%= render @package_usages %>
+  <% if @sort %>
+    <div class="d-flex flex-wrap justify-content-between align-items-center mb-3">
+      <span><%= pluralize(number_with_delimiter(@pagy.count), "package") %></span>
+      <div class="btn-group" role="group" aria-label="Sort packages">
+        <% { "dependents" => "Most dependents", "name" => "Package name" }.each do |sort, label| %>
+          <%= link_to label, ecosystem_usage_path(@ecosystem, sort: sort, per_page: params[:per_page]),
+              class: class_names("btn btn-outline-primary", active: @sort == sort),
+              aria: { current: ("true" if @sort == sort) } %>
+        <% end %>
+      </div>
+    </div>
+    <p class="text-muted">Counts come from the weekly snapshot. Repository lists exclude hidden repositories.</p>
+    <ol class="list-group mb-3" start="<%= @pagy.from %>">
+      <% @package_usages.each_with_index do |usage, index| %>
+        <li class="list-group-item d-flex align-items-center gap-3">
+          <span class="text-muted"><%= number_with_delimiter(@pagy.from + index) %></span>
+          <%= link_to usage.name, usage_path(usage.ecosystem, usage.name), class: "flex-grow-1 text-break" %>
+          <span class="text-muted text-end"><%= pluralize(number_with_delimiter(usage.dependents_count), "dependent repository") %></span>
+        </li>
+      <% end %>
+    </ol>
+  <% else %>
+    <%= render @package_usages %>
+  <% end %>
   <%== pagy_bootstrap_nav(@pagy) if @pagy.pages > 1 %>
 </div>

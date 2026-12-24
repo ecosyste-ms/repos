@@ -1,19 +1,32 @@
 class Api::V1::UsageController < Api::V1::ApplicationController
-  before_action :reject_deep_pagination
+  include RankedUsage
+
+  before_action :reject_deep_pagination, unless: -> { action_name == "ecosystem" && UsageRankings.enabled? }
 
   def index
+    return ranked_index if UsageRankings.enabled?
+
     @ecosystems = PackageUsage.ecosystem_counts
     expires_in 1.week, public: true
   end
 
   def ecosystem
     @ecosystem = params[:ecosystem]
+    return ranked_ecosystem(fallback_sort: true) if UsageRankings.enabled?
+
     @scope = PackageUsage.where(ecosystem: @ecosystem).order(PackageUsage.usage_order)
     @pagy, @package_usages = pagy_countless(@scope)
     fresh_when etag: [@package_usages, PackageUsage.read_generation], last_modified: (@package_usages.filter_map(&:updated_at).max unless PackageUsage.read_generation), public: true
   end
 
   def show
+    if UsageRankings.enabled?
+      return with_rankings do
+        @usage = UsageRankings.find(params[:ecosystem], params[:name])
+        fresh_when etag: @usage.to_h, public: true
+      end
+    end
+
     @usage = find_or_create_usage!
     fresh_when etag: [@usage, PackageUsage.read_generation], last_modified: (@usage.updated_at unless PackageUsage.read_generation), public: true
   end

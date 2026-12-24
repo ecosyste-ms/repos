@@ -40,12 +40,14 @@ class UsageListing
       lookup.visible_page(page, sort: sort, order: order)
     end
     if @usage.new_record? && @repositories.empty?
-      raise ActiveRecord::RecordNotFound unless visible_elsewhere?(page, lookup)
+      raise ActiveRecord::RecordNotFound unless package_exists?(page, lookup)
     end
     self
   end
 
-  def visible_elsewhere?(page, lookup)
+  def package_exists?(page, lookup)
+    return lookup.unfiltered.count.positive? if UsageRankings.enabled?
+
     return false unless page.page > 1 || REPOSITORY_FILTERS.any? { |key| @params[key].present? }
 
     first_page = Pagy::Countless.new(page: 1, limit: 1)
