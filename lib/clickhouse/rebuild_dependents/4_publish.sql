@@ -75,7 +75,8 @@ SELECT ecosystem, package_name, n
 FROM (SELECT ecosystem, package_name, count() AS n FROM candidate GROUP BY ecosystem, package_name)
 WHERE NOT match(package_name, '[[:cntrl:]]')
   AND multiIf(
-      ecosystem = 'npm', match(package_name, '^(@[a-zA-Z0-9~-][a-zA-Z0-9._~-]*/)?[a-zA-Z0-9~-][a-zA-Z0-9._~-]*$'),
+      ecosystem = 'npm', match(package_name, '^[a-zA-Z0-9~-][a-zA-Z0-9._~-]*$')
+                      OR match(package_name, '^@[a-zA-Z0-9_~-][a-zA-Z0-9._~-]*/[a-zA-Z0-9_~-][a-zA-Z0-9._~-]*$'),
       ecosystem = 'pypi', match(package_name, '^[a-zA-Z0-9]([a-zA-Z0-9._-]*[a-zA-Z0-9])?$'),
       ecosystem = 'rubygems', match(package_name, '^[a-zA-Z0-9._][a-zA-Z0-9._-]*$') AND match(package_name, '[a-zA-Z]'),
       ecosystem = 'alpm', match(package_name, '^[a-zA-Z0-9_+@][a-zA-Z0-9_+.@-]*$'),
