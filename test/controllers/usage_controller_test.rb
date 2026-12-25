@@ -63,7 +63,7 @@ class UsageControllerTest < ActionDispatch::IntegrationTest
         host_name: "github.com", sort: "full_name", order: "asc", archived: "false", fork: "false", min_stars: 3, per_page: 1 }
     end
     assert_response :success
-    assert_select "form[method=get] select[name=kind] option[selected][value=runtime]"
+    assert_select "aside form[method=get] select[name=kind] option[selected][value=runtime]"
     assert_no_match(/matching repositor/, response.body)
     assert_select ".repository", count: 1
     assert_select "#repository_#{first.id}"

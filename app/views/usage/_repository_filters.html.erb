@@ -1,22 +1,21 @@
 <% url = usage_path(@package_usage.ecosystem, @package_usage.name) %>
-<h2 class="h3 mt-4">Dependent repositories</h2>
-<%= form_with url: url, method: :get, local: true, class: "row g-3 mb-3" do |form| %>
+<%= form_with url: url, method: :get, local: true, class: "row g-3" do |form| %>
   <% if params[:per_page].present? %>
     <%= form.hidden_field :per_page, value: params[:per_page] %>
   <% end %>
-  <div class="col-6 col-lg-3">
+  <div class="col-12 col-sm-6 col-lg-12">
     <%= form.label :sort, "Sort by", class: "form-label" %>
     <%= form.select :sort, UsageListing::SORTS, { selected: listing.sort }, class: "form-select" %>
   </div>
-  <div class="col-6 col-lg-3">
+  <div class="col-12 col-sm-6 col-lg-12">
     <%= form.label :order, class: "form-label" %>
     <%= form.select :order, { "Descending" => "desc", "Ascending" => "asc" }, { include_blank: "Default", selected: params[:order] }, class: "form-select" %>
   </div>
-  <div class="col-6 col-lg-3">
+  <div class="col-12 col-sm-6 col-lg-12">
     <%= form.label :language, class: "form-label" %>
     <%= form.text_field :language, value: params[:language], placeholder: "Any language", class: "form-control" %>
   </div>
-  <div class="col-6 col-lg-3">
+  <div class="col-12 col-sm-6 col-lg-12">
     <%= form.label :host_name, "Host", class: "form-label" %>
     <%= form.text_field :host_name, value: params[:host_name], placeholder: "Name or domain", class: "form-control" %>
   </div>
@@ -24,16 +23,16 @@
        file_kind: ["File type", { "Manifest" => "manifest", "Lockfile" => "lockfile" }],
        fork: ["Forks", { "Exclude forks" => "false", "Only forks" => "true" }],
        archived: ["Archived", { "Exclude archived" => "false", "Only archived" => "true" }] }.each do |key, (label, choices)| %>
-    <div class="col-6 col-lg">
+    <div class="col-12 col-sm-6 col-lg-12">
       <%= form.label key, label, class: "form-label" %>
       <%= form.select key, choices, { include_blank: "Any", selected: params[key] }, class: "form-select" %>
     </div>
   <% end %>
-  <div class="col-6 col-lg">
+  <div class="col-12 col-sm-6 col-lg-12">
     <%= form.label :min_stars, "Minimum stars", class: "form-label" %>
     <%= form.number_field :min_stars, min: 0, value: params[:min_stars], class: "form-control" %>
   </div>
-  <div class="col-12 d-flex align-items-center gap-3">
+  <div class="col-12 d-flex flex-wrap align-items-center gap-3">
     <%= form.button "Apply filters", type: "submit", class: "btn btn-primary" %>
     <%= link_to "Reset", url %>
   </div>
