@@ -28,6 +28,45 @@ class RepositoriesControllerTest < ActionDispatch::IntegrationTest
     assert_select 'a[href=?]', link, count: 0
   end
 
+  test 'importance badges link to the breakdown on repository pages' do
+    @repository.update!(private: false)
+    RepositoryImportance.expects(:labels).with([@repository.id]).returns(@repository.id => { critical: true, tenths: 1 })
+    get host_repository_path(@host, @repository)
+    assert_response :success
+    assert_select 'a[href=?]', repository_importance_path(@host, @repository) do
+      assert_select '.badge', text: 'Critical'
+      assert_select '.badge', text: 'Top 0.1%'
+    end
+  end
+
+  test 'repository pages still load when the badge query fails' do
+    @repository.update!(private: false)
+    client = mock
+    client.expects(:query).raises(ClickhouseClient::Error)
+    ClickhouseClient.expects(:from_env).returns(client)
+    begin
+      previous_url = ENV["CLICKHOUSE_URL"]
+      ENV["CLICKHOUSE_URL"] = "http://localhost"
+      get host_repository_path(@host, @repository)
+      assert_response :success
+      assert_select 'a[title="Repository importance"] .badge', count: 0
+    ensure
+      ENV["CLICKHOUSE_URL"] = previous_url
+    end
+  end
+
+  test 'a host list loads badges once and omits hidden repositories' do
+    @repository.update!(private: false)
+    @hidden_repository.update!(private: false)
+    RepositoryImportance.expects(:labels).with do |ids|
+      ids.sort == [@repository.id, @hidden_repository.id].sort
+    end.returns(@repository.id => { critical: false, tenths: 10 }, @hidden_repository.id => { critical: true, tenths: 0 })
+    get host_path(@host)
+    assert_response :success
+    assert_select '.repository .badge', text: 'Top 1%', count: 1
+    assert_select '.repository .badge', text: 'Critical', count: 0
+  end
+
   test 'redirects a previous name to the current name' do
     @repository.update!(full_name: 'ecosyste-ms/repositories')
 

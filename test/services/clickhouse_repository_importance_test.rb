@@ -71,6 +71,13 @@ class ClickhouseRepositoryImportanceTest < ActiveSupport::TestCase
     execute("SELECT uuid FROM system.tables WHERE database=currentDatabase() AND name='#{table}'").body.strip
   end
 
+  test "labels use the public population and preserve tied ranks" do
+    publish(stage("1_build"))
+    labels = RepositoryImportance.labels([1, 5, 8, 9, 11], client: @client, database: @database)
+    assert_equal({ 5 => { critical: true, tenths: 0 }, 8 => { critical: true, tenths: 1 },
+                   9 => { critical: false, tenths: 1 } }, labels)
+  end
+
   test "only one publisher can exchange the same validated generation" do
     first = stage("1_build")
     publish(first)

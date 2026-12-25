@@ -8,6 +8,23 @@ class RepositoryImportance
     8 => "distribution_and_high_attention"
   }.freeze
 
+  def self.labels(ids, client: nil, database: "repos_importance")
+    return {} if ids.empty? || (client.nil? && ENV["CLICKHOUSE_URL"].blank?)
+
+    client ||= ClickhouseClient.from_env
+    rows = client.query(<<~SQL, database: database, ids: ids.to_json)
+      SELECT repository_id, critical, top_tenths
+      FROM {database:Identifier}.repository_importance
+      WHERE repository_id IN {ids:Array(Int64)} AND (critical OR top_one)
+    SQL
+    rows.to_h do |row|
+      [Integer(row.fetch("repository_id")), { critical: row.fetch("critical") == 1, tenths: row.fetch("top_tenths") }]
+    end
+  rescue ClickhouseClient::Error, Faraday::Error, JSON::ParserError, KeyError => error
+    Rails.error.report(error, handled: true)
+    {}
+  end
+
   def self.find(id, client: ClickhouseClient.from_env, database: "repos_importance")
     row = client.query(<<~SQL, database: database, id: id).first
       SELECT #{COLUMNS}
