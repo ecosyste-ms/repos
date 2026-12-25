@@ -35,6 +35,12 @@ A single organisation can account for dozens of repositories that depend on a Go
 
 When Go usage alone would make a repository critical, we check all its active Go modules for dependents outside the namespace. We exclude forks and archived repositories from this check. If the dependent counts disagree or we can't identify a dependent's namespace, we keep the original classification.
 
+## List order
+
+We rank the repositories in the list separately by attention, package usage and the number of distribution families that ship them. If no package ranks in its registry's top 10% for usage, we use the rank by dependent repositories instead, provided at least one package has 100 or more dependent repositories.
+
+Each available rank contributes `1 / (1000 + position)` to the list score, with half that weight for distribution coverage. Tied repositories share the average position, so a tie for second and third counts as 2.5 for both. We sort by total score and break ties by global rank, then repository ID. The API filters preserve this order.
+
 ## The global top 1%
 
 We rank all public repositories in the snapshot using the score below. Several packages from the same project may share users, so we take the largest dependent repository count for any one package.

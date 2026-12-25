@@ -24,7 +24,7 @@ class RepositoryImportance
       SELECT repository_id, #{COLUMNS}
       FROM {database:Identifier}.repository_importance
       WHERE #{FILTERS.fetch(group)}
-      ORDER BY score_rank, repository_id
+      ORDER BY display_score DESC, score_rank, repository_id
       LIMIT {limit:UInt64} OFFSET {offset:UInt64}
     SQL
     page.finalize(rows.size)

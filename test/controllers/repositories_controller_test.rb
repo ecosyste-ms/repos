@@ -15,6 +15,19 @@ class RepositoriesControllerTest < ActionDispatch::IntegrationTest
     assert_template 'repositories/show', file: 'repositories/show.html.erb'
   end
 
+  test 'the importance link requires a visible listing' do
+    @repository.update!(private: false)
+    path = host_repository_path(@host, @repository)
+    link = repository_importance_path(@host, @repository)
+    get path
+    assert_select 'a[href=?]', link
+
+    @repository.update_column(:owner, ' ')
+    get path
+    assert_response :success
+    assert_select 'a[href=?]', link, count: 0
+  end
+
   test 'redirects a previous name to the current name' do
     @repository.update!(full_name: 'ecosyste-ms/repositories')
 

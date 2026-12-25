@@ -1,6 +1,11 @@
 <div class="card mb-3">
   <div class="card-header">Links</div>
   <ul class="list-group list-group-flush">
+    <% if @repository.visible_for_listing? %>
+      <li class="list-group-item">
+        <%= link_to "Repository importance", repository_importance_path(@host, @repository) %>
+      </li>
+    <% end %>
     <li class="list-group-item">
       Source: <%= link_to @repository.html_url, @repository.html_url, target: :_blank %>
     </li>

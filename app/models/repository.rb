@@ -65,6 +65,10 @@ class Repository < ApplicationRecord
     SQL
   end
 
+  def visible_for_listing?
+    self.class.visible_for_listing.exists?(id: id)
+  end
+
   def self.visible_in_order(page_ids, host_id: nil)
     scope = visible_for_listing.where(id: page_ids).preload(:host, :scorecard)
     scope = scope.where(host_id: host_id) if host_id

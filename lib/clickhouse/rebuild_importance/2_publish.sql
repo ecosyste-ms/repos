@@ -4,6 +4,8 @@
 -- rename it back to _build to retry. If it is live and _publishing still exists,
 -- finish only the final DROP and RENAME to retain the old generation.
 -- Leave unexpected UUIDs in place for inspection.
+-- Before rolling back, verify that repository_importance_previous has display_score.
+-- Otherwise roll back Rails first or publish another compatible build.
 SELECT throwIf(count() != 1, 'Unexpected importance candidate')
 FROM system.tables WHERE database = currentDatabase() AND name = 'repository_importance_build'
   AND uuid = {candidate:UUID};
@@ -13,6 +15,8 @@ SELECT throwIf(count() = 0 OR count() < {min_rows:UInt64} OR count() != uniqExac
                OR countIf(critical) < {min_critical:UInt64} OR countIf(critical) = 0
                OR countIf(high_attention) = 0 OR countIf(usage_leader) = 0
                OR countIf(families > 0) = 0 OR countIf(top_one) = 0
+               OR countIf(display_score > 0) = 0
+               OR countIf(NOT isFinite(display_score) OR display_score < 0) > 0
                OR countIf(critical AND NOT interesting) > 0
                OR countIf(internal_usage AND (critical OR NOT usage_leader)) > 0
                OR countIf(score_rank = 0 OR repository_id <= 0) > 0,
