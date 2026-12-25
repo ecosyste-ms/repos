@@ -267,6 +267,13 @@ class ClickhouseDependentRepositoriesTest < ActiveSupport::TestCase
       ["16.13.1", "lockfile", "development"], [nil, nil, nil], ["", "manifest", "peer"]
     ]
     assert_equal expected.tally, rows.pluck("requirement", "source", "kind").tally
+
+    column = @client.query(<<~SQL).sole
+      SELECT type, compression_codec FROM system.columns
+      WHERE database = currentDatabase() AND table = 'dependent_repositories' AND name = 'declarations'
+    SQL
+    type = "Array(Tuple(requirements Nullable(String), manifest_kind LowCardinality(Nullable(String)), kind LowCardinality(Nullable(String))))"
+    assert_equal [type, "CODEC(ZSTD(3))"], column.values_at("type", "compression_codec")
   end
 
   test "host and declaration filters match the same observation across rebuilds" do
