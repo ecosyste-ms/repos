@@ -159,6 +159,35 @@ class ClickhouseDependentRepositoriesTest < ActiveSupport::TestCase
     ClickhouseDependentRepositories.new("PyPI", name, client: @client, **filters)
   end
 
+  test "rank only plausible package names without gaps or changes to direct lookups" do
+    execute(<<~SQL)
+      INSERT INTO dependencies (id, manifest_id, ecosystem, package_name) VALUES
+      (31, 11, 'NPM', '!!END'), (32, 11, 'npm', '@types/react'), (33, 11, 'npm', '"@types/react"'),
+      (34, 11, 'PyPI', '-e .'), (35, 11, 'pypi', 'zope.interface'), (36, 11, 'pypi', '-bad'),
+      (37, 11, 'RubyGems', '# nokogiri'), (38, 11, 'rubygems', 'rack-test'),
+      (39, 11, 'alpm', '#'), (40, 11, 'alpm', 'libc++'),
+      (41, 11, 'go', '../foo'), (42, 11, 'go', 'golang.org/x/mod'),
+      (43, 11, 'go', '<input>'), (44, 11, 'custom', 'foo:bar'),
+      (45, 11, 'custom', 'bad\\nname'), (46, 13, 'npm', '!!END'),
+      (47, 11, 'rubygems', '-rails'), (48, 11, 'rubygems', '.cat'), (49, 11, 'npm', '-')
+    SQL
+    rebuild
+
+    ranks = UsageRankings.new(client: @client)
+    expected = {
+      "npm" => %w[- @types/react torch], "pypi" => %w[Torch torch zope.interface],
+      "rubygems" => %w[.cat rack-test], "alpm" => %w[libc++],
+      "go" => %w[golang.org/x/mod], "custom" => %w[foo:bar]
+    }
+    assert_equal expected.transform_values(&:size), ranks.counts
+    expected.each do |ecosystem, names|
+      page = Pagy.new(count: names.size, page: 1, limit: names.size)
+      assert_equal names, ranks.packages(ecosystem, page, "name").map(&:name)
+      assert_equal names.sort, ranks.packages(ecosystem, page, "dependents").map(&:name).sort
+    end
+    assert_equal 2, ClickhouseDependentRepositories.new("npm", "!!END", client: @client).count
+  end
+
   test "ignore exact dependency directories before combining flags and ranking packages" do
     execute(<<~SQL)
       INSERT INTO manifests (id, repository_id, kind, filepath) VALUES

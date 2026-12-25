@@ -69,16 +69,30 @@ CREATE TABLE rankings (
     PROJECTION ecosystem_counts (SELECT generation, ecosystem, count() GROUP BY generation, ecosystem)
 ) ENGINE = MergeTree ORDER BY (ecosystem, popularity_rank);
 
+-- Filter grouped names before assigning ranks. Direct dependency lookups keep all names.
+CREATE TEMPORARY TABLE ranked_packages AS
+SELECT ecosystem, package_name, n
+FROM (SELECT ecosystem, package_name, count() AS n FROM candidate GROUP BY ecosystem, package_name)
+WHERE NOT match(package_name, '[[:cntrl:]]')
+  AND multiIf(
+      ecosystem = 'npm', match(package_name, '^(@[a-zA-Z0-9~-][a-zA-Z0-9._~-]*/)?[a-zA-Z0-9~-][a-zA-Z0-9._~-]*$'),
+      ecosystem = 'pypi', match(package_name, '^[a-zA-Z0-9]([a-zA-Z0-9._-]*[a-zA-Z0-9])?$'),
+      ecosystem = 'rubygems', match(package_name, '^[a-zA-Z0-9._][a-zA-Z0-9._-]*$') AND match(package_name, '[a-zA-Z]'),
+      ecosystem = 'alpm', match(package_name, '^[a-zA-Z0-9_+@][a-zA-Z0-9_+.@-]*$'),
+      ecosystem = 'go', match(package_name, '^[a-zA-Z0-9][a-zA-Z0-9._~-]*(/[a-zA-Z0-9._~-]+)*$'),
+      true)
+SETTINGS force_optimize_projection = 1, optimize_aggregation_in_order = 1;
+
 INSERT INTO rankings
 SELECT (SELECT uuid FROM system.tables WHERE database = {scratch:String} AND name = 'candidate'),
        ecosystem, package_name, n,
        row_number() OVER (PARTITION BY ecosystem ORDER BY n DESC, package_name),
        row_number() OVER (PARTITION BY ecosystem ORDER BY lowerUTF8(package_name), package_name)
-FROM (SELECT ecosystem, package_name, count() AS n FROM candidate GROUP BY ecosystem, package_name)
-SETTINGS force_optimize_projection = 1, optimize_aggregation_in_order = 1;
+FROM ranked_packages;
 
-SELECT throwIf(sum(dependents_count) != (SELECT count() FROM candidate), 'Usage rankings disagree')
+SELECT throwIf(count() = 0 OR sum(dependents_count) != (SELECT sum(n) FROM ranked_packages), 'Usage rankings disagree')
 FROM rankings;
+DROP TEMPORARY TABLE ranked_packages;
 
 CREATE TABLE IF NOT EXISTS {serving:Identifier}.dependent_repositories AS candidate;
 CREATE TABLE IF NOT EXISTS {serving:Identifier}.usage_rankings AS rankings;
