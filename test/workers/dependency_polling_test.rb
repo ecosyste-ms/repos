@@ -52,6 +52,50 @@ class DependencyPollingTest < ActiveSupport::TestCase
     assert_nil record.reload.dependency_job_id
   end
 
+  test 'a transient Redis failure retries the repository poll without repeating the parse' do
+    record = create(:github_repository, dependency_job_id: SecureRandom.uuid)
+    poll = stub_pending_poll(record)
+    ParseDependenciesWorker.expects(:perform_in).with(10.minutes, record.id).twice
+      .raises(RedisClient::ConnectionError).then.returns('scheduled')
+    Rails.error.expects(:report).never
+
+    record.parse_dependencies_async
+    ParseDependenciesWorker.perform_one
+    assert_requested poll, times: 1
+  end
+
+  test 'a persistent enqueue failure reports the tag and keeps its Parser reference' do
+    tag = create(:tag, repository: create(:github_repository), dependency_job_id: SecureRandom.uuid)
+    id = tag.dependency_job_id
+    stub_pending_poll(tag)
+    error = RedisClient::ReadTimeoutError.new('timed out')
+    ParseTagDependenciesWorker.expects(:perform_in).with(10.minutes, tag.id).times(3).raises(error)
+    Rails.error.expects(:report).with(error, handled: true,
+      context: { worker: 'ParseTagDependenciesWorker', record_id: tag.id })
+
+    tag.parse_dependencies_async
+    ParseTagDependenciesWorker.perform_one
+    assert_equal id, tag.reload.dependency_job_id
+  end
+
+  test 'a duplicate after a Redis failure reports the uncertain enqueue' do
+    record = create(:github_repository, dependency_job_id: SecureRandom.uuid)
+    stub_pending_poll(record)
+    error = RedisClient::ConnectionError.new('connection lost')
+    ParseDependenciesWorker.expects(:perform_in).twice.raises(error).then.returns(nil)
+    Rails.error.expects(:report).with(error, handled: true,
+      context: { worker: 'ParseDependenciesWorker', record_id: record.id })
+
+    record.parse_dependencies_async
+    ParseDependenciesWorker.perform_one
+  end
+
+  def stub_pending_poll(record)
+    id = record.dependency_job_id
+    stub_request(:get, "#{PARSER_DOMAIN}/api/v1/jobs/#{id}")
+      .to_return(body: { id: id, status: 'working' }.to_json)
+  end
+
   def check_polling(record, worker)
     dependency = { name: 'example.org/dep', requirement: 'v1.0.0', type: 'runtime' }
     manifest = { path: 'go.sum', ecosystem: 'go', kind: 'lockfile', dependencies: [dependency] }
