@@ -36,7 +36,7 @@ class ClickhouseDependentRepositories
   end
 
   def initialize(ecosystem, package_name, after_id: nil, fork: nil, archived: nil, starred: nil,
-                 min_stars: nil, host_id: nil, language: nil, kind: nil, file_kind: nil,
+                 min_stars: nil, host_id: nil, language: nil, kind: nil, file_kind: nil, requirements: nil,
                  retry_deadline: nil, client: ClickhouseClient.from_env)
     @client = retry_deadline ? BudgetedClient.new(client, retry_deadline) : client
     @params = { ecosystem: ecosystem.downcase, package: package_name }
@@ -60,9 +60,19 @@ class ClickhouseDependentRepositories
       @conditions << "lowerUTF8(language) = lowerUTF8({language:String})"
       @params[:language] = language
     end
+    @declaration_params = { kind: kind, file_kind: file_kind }.compact
     if kind || file_kind
       @conditions << "bitAnd(dependency_flags, {mask:UInt16}) != 0"
       @params[:mask] = declaration_mask(kind, file_kind)
+    end
+    if requirements
+      @params.merge!(@declaration_params)
+      values = requirements.uniq.each_with_index.map do |value, index|
+        # HTTP query parameters use ClickHouse escape sequences for backslashes.
+        @params[:"req#{index}"] = value.unpack1("H*")
+        "unhex({req#{index}:String})"
+      end
+      @conditions << "arrayExists(d -> d.requirements IN (#{values.join(', ')})#{declaration_filters}, declarations)"
     end
     if after_id
       @params[:after] = integer_filter(after_id)
@@ -85,6 +95,38 @@ class ClickhouseDependentRepositories
     kinds.fetch(kind) & files.fetch(file_kind)
   rescue KeyError
     raise InvalidFilter
+  end
+
+  def declaration_filters
+    sql = +""
+    sql << " AND d.kind = {kind:String}" if @declaration_params[:kind]
+    sql << " AND d.manifest_kind = {file_kind:String}" if @declaration_params[:file_kind]
+    sql
+  end
+
+  def popular_requirements
+    generation = @client.query(<<~SQL).first&.fetch("generation")
+      SELECT uuid AS generation FROM system.tables
+      WHERE database = currentDatabase() AND name = 'dependent_repositories'
+    SQL
+    raise ClickhouseClient::Error, "Missing dependent repositories" unless generation
+
+    bindings = @params.merge(@declaration_params)
+    key = Digest::SHA256.hexdigest(bindings.to_json)
+    Rails.cache.fetch(["popular-requirements", generation, key], expires_in: 1.hour, race_condition_ttl: 10.seconds, skip_nil: true) do
+      rows = @client.query(<<~SQL, bindings)
+        SELECT requirement, count() AS dependents_count
+        FROM (
+          SELECT arrayJoin(arrayDistinct(arrayMap(d -> d.requirements,
+            arrayFilter(d -> notEmpty(d.requirements)#{declaration_filters}, declarations)))) AS requirement
+          FROM dependent_repositories WHERE #{@conditions.join(' AND ')}
+        )
+        GROUP BY requirement
+        ORDER BY dependents_count DESC, requirement ASC
+        LIMIT 20
+      SQL
+      rows.presence&.map { |row| { requirement: row.fetch("requirement"), dependents_count: Integer(row.fetch("dependents_count")) } }
+    end || []
   end
 
   def integer_filter(value)

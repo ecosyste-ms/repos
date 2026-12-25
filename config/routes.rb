@@ -27,6 +27,7 @@ Rails.application.routes.draw do
         get "importance/#{group}", to: 'importance#index', group: group, as: "#{group}_importance"
       end
 
+      get 'requirements/:ecosystem/:name', to: 'usage#requirements', as: :usage_requirements, constraints: { name: /.+/ }
       get 'usage', to: 'usage#index', as: :usage_index
       get 'usage/:ecosystem', to: 'usage#ecosystem', as: :ecosystem_usage
       get 'usage/:ecosystem/:name/dependencies', to: 'dependencies#index', as: :usage_dependencies, constraints: { name: /.*/ }
