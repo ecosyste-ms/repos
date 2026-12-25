@@ -1,7 +1,7 @@
 <div class="card mb-3">
   <div class="card-header">Links</div>
   <ul class="list-group list-group-flush">
-    <% if @repository.private == false && @repository.status != 'Removed' && !@repository.has_blocked_topic? %>
+    <% if @repository.visible_for_listing? %>
       <li class="list-group-item">
         <%= link_to "Repository importance", repository_importance_path(@host, @repository) %>
       </li>

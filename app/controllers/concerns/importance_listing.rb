@@ -30,7 +30,7 @@ module ImportanceListing
   def load_importance
     name = params[:id].downcase
     @repository = @host.find_repository(name)
-    unless @repository && Repository.visible_for_listing.exists?(id: @repository.id)
+    unless @repository&.visible_for_listing?
       return importance_error("Repository not found", :not_found)
     end
     if @repository.full_name.downcase != name

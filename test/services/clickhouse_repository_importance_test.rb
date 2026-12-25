@@ -100,7 +100,19 @@ class ClickhouseRepositoryImportanceTest < ActiveSupport::TestCase
     assert_equal next_uuid, generation("repository_importance_publishing")
   end
 
-  test "published rankings paginate tied scores by repository id and filter by classification" do
+  test "a build without display scores cannot replace the published list" do
+    first = stage("1_build")
+    publish(first)
+    candidate = stage("1_build")
+    execute("ALTER TABLE repository_importance_build DROP COLUMN display_score")
+
+    error = assert_raises(Faraday::Error) { publish(candidate) }
+    assert_includes error.response_body, "display_score"
+    assert_equal first, generation("repository_importance")
+    assert_equal candidate, generation("repository_importance_build")
+  end
+
+  test "published rankings paginate and filter by classification" do
     publish(stage("1_build"))
     first = Pagy::Countless.new(page: 1, limit: 1)
     second = Pagy::Countless.new(page: 2, limit: 1)
@@ -110,6 +122,30 @@ class ClickhouseRepositoryImportanceTest < ActiveSupport::TestCase
     assert_nil second.next
     critical = RepositoryImportance.ranked("critical", Pagy::Countless.new, client: @client, database: @database)
     assert_equal [5, 8, 10], critical.keys.sort
+  end
+
+  test "equal display scores use global rank then repository id" do
+    execute(<<~SQL)
+      INSERT INTO repositories (id,full_name,stargazers_count) VALUES
+        (12,'other/first',100), (13,'other/tied',100)
+    SQL
+    execute("INSERT INTO packages (id,registry_id,repository_id,name,dependent_repos_count) VALUES (31,1,12,'other/first',1)")
+    publish(stage("1_build"))
+    rows = RepositoryImportance.ranked("top", Pagy::Countless.new, client: @client, database: @database)
+    assert_equal [8, 12, 9, 13], rows.keys
+    assert_equal [2, 1, 2, 2], rows.values.pluck(:global_rank)
+    score = execute("SELECT display_score FROM repository_importance WHERE repository_id=12").body.to_f
+    assert_in_delta 1.0 / 1002.5, score, 1e-12
+  end
+
+  test "ranked usage excludes dependent fallback even at 100 dependents" do
+    execute(<<~SQL)
+      INSERT INTO packages (id,registry_id,repository_id,name,dependent_repos_count,downloads,rankings)
+      VALUES (31,1,9,'org/tie',100,50,'{"dependent_repos_count":0.1,"downloads":0.5}')
+    SQL
+    publish(stage("1_build"))
+    score = execute("SELECT display_score FROM repository_importance WHERE repository_id=9").body.to_f
+    assert_in_delta 1.0 / 1001.5 + 1.0 / 1002, score, 1e-12
   end
 
   test "normalised usage can outweigh distribution coverage without changing global rank" do
