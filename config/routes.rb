@@ -18,6 +18,13 @@ Rails.application.routes.draw do
 
       resources :topics, only: [:index, :show], constraints: { id: /.*/ }
 
+      get 'importance', to: 'importance#index', as: :importance
+      %w[critical interesting top].each do |group|
+        get "importance/#{group}", to: 'importance#index', group: group, as: "#{group}_importance"
+      end
+      get 'importance/:host_id/:id', to: 'importance#show', as: :repository_importance,
+        constraints: { host_id: %r{[^/]+}, id: /.+/ }
+
       get 'usage', to: 'usage#index', as: :usage_index
       get 'usage/:ecosystem', to: 'usage#ecosystem', as: :ecosystem_usage
       get 'usage/:ecosystem/:name/dependencies', to: 'dependencies#index', as: :usage_dependencies, constraints: { name: /.*/ }

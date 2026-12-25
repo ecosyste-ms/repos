@@ -100,8 +100,28 @@ class ClickhouseRepositoryImportanceTest < ActiveSupport::TestCase
     assert_equal next_uuid, generation("repository_importance_publishing")
   end
 
+  test "published rankings paginate tied scores by repository id and filter by classification" do
+    publish(stage("1_build"))
+    first = Pagy::Countless.new(page: 1, limit: 1)
+    second = Pagy::Countless.new(page: 2, limit: 1)
+    assert_equal [8], RepositoryImportance.ranked("top", first, client: @client, database: @database).keys
+    assert_equal 2, first.next
+    assert_equal [9], RepositoryImportance.ranked("top", second, client: @client, database: @database).keys
+    assert_nil second.next
+    critical = RepositoryImportance.ranked("critical", Pagy::Countless.new, client: @client, database: @database)
+    assert_equal [5, 8, 10], critical.keys.sort
+  end
+
   test "keeps internal Go usage interesting, counts distribution lineages and includes star ties" do
     publish(stage("1_build"))
+    importance = RepositoryImportance.find(8, client: @client, database: @database)
+    assert_equal ["distribution_and_high_attention"], importance[:critical_reasons]
+    assert_equal 0, importance[:attention_percent]
+    assert_nil importance[:package_usage_percent]
+    assert_equal 1, importance[:global_rank]
+    assert importance[:top_one_percent]
+    assert_nil RepositoryImportance.find(11, client: @client, database: @database)
+
     rows = execute(<<~SQL).body.lines.map { |line| line.split.map(&:to_i) }
       SELECT repository_id, families, internal_usage, reasons, critical, interesting, top_one
       FROM repository_importance ORDER BY repository_id
