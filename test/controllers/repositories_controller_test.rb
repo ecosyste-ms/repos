@@ -39,20 +39,13 @@ class RepositoriesControllerTest < ActionDispatch::IntegrationTest
     end
   end
 
-  test 'repository pages still load when the badge query fails' do
+  test 'repository pages load without ClickHouse or an installed snapshot' do
     @repository.update!(private: false)
-    client = mock
-    client.expects(:query).raises(ClickhouseClient::Error)
-    ClickhouseClient.expects(:from_env).returns(client)
-    begin
-      previous_url = ENV["CLICKHOUSE_URL"]
-      ENV["CLICKHOUSE_URL"] = "http://localhost"
-      get host_repository_path(@host, @repository)
-      assert_response :success
-      assert_select 'a[title="Repository importance"] .badge', count: 0
-    ensure
-      ENV["CLICKHOUSE_URL"] = previous_url
-    end
+    ClickhouseClient.expects(:from_env).never
+    RepositoryImportance::BADGES.stubs(:snapshot).returns(nil)
+    get host_repository_path(@host, @repository)
+    assert_response :success
+    assert_select 'a[title="Repository importance"] .badge', count: 0
   end
 
   test 'a host list loads badges once and omits hidden repositories' do

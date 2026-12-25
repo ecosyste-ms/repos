@@ -6,6 +6,12 @@ module ImportanceHelper
     "distribution_and_high_attention" => "A distribution ships this project and it ranks in the top 1% for attention in its comparison group."
   }.freeze
 
+  def repository_importance_visible?
+    return @importance_visible if defined?(@importance_visible)
+
+    @importance_visible = @repository.visible_for_listing?
+  end
+
   def importance_labels(repository)
     @importance_labels ||= if @repositories
       labels = RepositoryImportance.labels(@repositories.map(&:id))
@@ -15,6 +21,7 @@ module ImportanceHelper
     end
     label = @importance_labels[repository.id]
     return unless label
+    return unless @repositories || repository_importance_visible?
 
     badges = []
     badges << tag.span("Critical", class: "badge bg-primary") if label[:critical]

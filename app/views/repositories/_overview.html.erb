@@ -16,7 +16,7 @@
 
 <div class="card mb-3">
   <div class="card-body">
-    <%= importance_labels(@repository) if @repository.visible_for_listing? %>
+    <%= importance_labels(@repository) %>
     <h1 class="card-title h3 mb-0">
       <%= link_to @repository.project_slug, @repository.html_url, target: :_blank %>
       <% if @repository.fork %>

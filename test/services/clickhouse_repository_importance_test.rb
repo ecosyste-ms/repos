@@ -73,7 +73,12 @@ class ClickhouseRepositoryImportanceTest < ActiveSupport::TestCase
 
   test "labels use the public population and preserve tied ranks" do
     publish(stage("1_build"))
-    labels = RepositoryImportance.labels([1, 5, 8, 9, 11], client: @client, database: @database)
+    sql = Rails.root.join("lib/clickhouse/rebuild_importance/3_export_badges.sql").read
+    labels = Dir.mktmpdir do |dir|
+      path = File.join(dir, "badges.bin")
+      File.binwrite(path, execute(sql).body)
+      RepositoryBadges.new(path).labels([1, 5, 8, 9, 11])
+    end
     assert_equal({ 5 => { critical: true, tenths: 0 }, 8 => { critical: true, tenths: 1 },
                    9 => { critical: false, tenths: 1 } }, labels)
   end
