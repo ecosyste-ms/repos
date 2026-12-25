@@ -18,7 +18,10 @@ DROP TABLE IF EXISTS memberships_building;
 CREATE TABLE memberships_building
 ENGINE = MergeTree ORDER BY (repository_id, ecosystem, package_name)
 SETTINGS max_bytes_to_merge_at_max_space_in_pool = 8589934592 AS
-SELECT repository_id, ecosystem, package_name, groupBitOr(flag) AS dependency_flags
+-- Restore the dictionary encoding that groupArray removes from the kinds.
+SELECT repository_id, ecosystem, package_name, groupBitOr(flag) AS dependency_flags,
+       CAST(groupArray(declaration),
+            'Array(Tuple(requirements Nullable(String), manifest_kind LowCardinality(Nullable(String)), kind LowCardinality(Nullable(String))))') AS declarations
 FROM edges
 GROUP BY repository_id, ecosystem, package_name;
 
