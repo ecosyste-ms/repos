@@ -282,7 +282,7 @@ class Repository < ApplicationRecord
     ParseDependenciesWorker.perform_async(id)
   end
 
-  def parse_dependencies
+  def parse_dependencies(&on_pending)
     connection = ecosystem_connection(PARSER_DOMAIN)
 
     res = if dependency_job_id
@@ -298,7 +298,7 @@ class Repository < ApplicationRecord
 
     if res.success?
       json = Oj.load(res.body)
-      record_dependency_parsing(json)
+      record_dependency_parsing(json, &on_pending)
     end
   end
 
@@ -329,6 +329,7 @@ class Repository < ApplicationRecord
       end
     else
       update_column(:dependency_job_id, json["id"]) if dependency_job_id != json["id"]
+      return yield if block_given?
       ParseDependenciesWorker.perform_in(10.minutes, id)
     end
   end

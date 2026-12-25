@@ -2,6 +2,9 @@ require 'test_helper'
 
 class DependencyPollingTest < ActiveSupport::TestCase
   setup do
+    SidekiqUniqueJobs.config.stubs(:lock_prefix).returns("polling:#{SecureRandom.uuid}")
+    ParseDependenciesWorker.clear
+    ParseTagDependenciesWorker.clear
     Sidekiq::Testing.server_middleware { |chain| chain.add SidekiqUniqueJobs::Middleware::Server }
   end
 
@@ -17,8 +20,39 @@ class DependencyPollingTest < ActiveSupport::TestCase
     check_polling(create(:tag, repository: create(:github_repository)), ParseTagDependenciesWorker)
   end
 
+  test 'a failed poll keeps its lock for retry and a terminal error releases it' do
+    record = create(:github_repository, dependency_job_id: SecureRandom.uuid)
+    stub_request(:get, "#{PARSER_DOMAIN}/api/v1/jobs/#{record.dependency_job_id}")
+      .to_timeout.then.to_return(body: { status: 'error' }.to_json)
+
+    record.parse_dependencies_async
+    job = ParseDependenciesWorker.jobs.sole.deep_dup
+    assert_raises(Faraday::TimeoutError) { ParseDependenciesWorker.perform_one }
+    assert_not record.reload.parse_dependencies_async
+    ParseDependenciesWorker.process_job(job)
+    assert_nil record.reload.dependency_job_id
+    assert_empty ParseDependenciesWorker.jobs
+    stub_request(:post, "#{PARSER_DOMAIN}/api/v1/jobs").with(query: { url: record.download_url })
+      .to_return(body: { id: SecureRandom.uuid, status: 'error' }.to_json)
+    assert record.parse_dependencies_async
+    ParseDependenciesWorker.perform_one
+  end
+
+  test 'a direct repository parse schedules its own follow-up' do
+    record = create(:github_repository)
+    id = SecureRandom.uuid
+    stub_request(:post, "#{PARSER_DOMAIN}/api/v1/jobs").with(query: { url: record.download_url })
+      .to_return(body: { id: id, status: 'queued' }.to_json)
+    stub_request(:get, "#{PARSER_DOMAIN}/api/v1/jobs/#{id}").to_return(body: { status: 'error' }.to_json)
+
+    record.parse_dependencies
+    assert_equal id, record.reload.dependency_job_id
+    assert_in_delta 10.minutes.from_now.to_f, ParseDependenciesWorker.jobs.sole.fetch('at'), 2
+    ParseDependenciesWorker.perform_one
+    assert_nil record.reload.dependency_job_id
+  end
+
   def check_polling(record, worker)
-    worker.clear
     dependency = { name: 'example.org/dep', requirement: 'v1.0.0', type: 'runtime' }
     manifest = { path: 'go.sum', ecosystem: 'go', kind: 'lockfile', dependencies: [dependency] }
     job = { id: SecureRandom.uuid }
@@ -26,7 +60,10 @@ class DependencyPollingTest < ActiveSupport::TestCase
       .to_return(body: job.merge(status: 'queued').to_json)
     stub_request(:get, "#{PARSER_DOMAIN}/api/v1/jobs/#{job[:id]}").to_return(
       { body: job.merge(status: 'working').to_json },
-      { body: job.merge(status: 'complete', results: { manifests: [manifest] }).to_json }
+      lambda do |_request|
+        record.parse_dependencies_async
+        { body: job.merge(status: 'complete', results: { manifests: [manifest] }).to_json }
+      end
     )
 
     record.parse_dependencies_async

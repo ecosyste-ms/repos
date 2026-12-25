@@ -125,7 +125,7 @@ class Tag < ApplicationRecord
     ParseTagDependenciesWorker.perform_async(self.id)
   end
 
-  def parse_dependencies
+  def parse_dependencies(&on_pending)
     connection = ecosystem_connection(PARSER_DOMAIN)
 
     if dependency_job_id
@@ -141,7 +141,7 @@ class Tag < ApplicationRecord
 
     if res.success?
       json = Oj.load(res.body)
-      record_dependency_parsing(json)
+      record_dependency_parsing(json, &on_pending)
     end
   end
 
@@ -161,6 +161,7 @@ class Tag < ApplicationRecord
       update_columns(dependencies_parsed_at: Time.now, dependency_job_id: nil)
     else
       update_column(:dependency_job_id, json["id"]) if dependency_job_id != json["id"]
+      return yield if block_given?
       ParseTagDependenciesWorker.perform_in(10.minutes, self.id)
     end
   end
