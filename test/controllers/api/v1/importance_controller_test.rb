@@ -34,6 +34,23 @@ class ApiV1ImportanceControllerTest < ActionDispatch::IntegrationTest
     assert_nil response.parsed_body.fetch("importance")
   end
 
+  test "previous names redirect only while the repository is visible" do
+    @repository.update!(full_name: "testuser/renamed")
+    get @path
+    assert_response :moved_permanently
+    assert_redirected_to api_v1_repository_importance_path(@host, @repository.full_name)
+
+    @repository.update!(private: true)
+    get @path
+    assert_response :not_found
+  end
+
+  test "host aliases redirect to the canonical importance URL" do
+    get "/api/v1/importance/github.com/#{@repository.full_name}"
+    assert_response :moved_permanently
+    assert_redirected_to @path
+  end
+
   test "importance accepts nested repository names with dots" do
     host = create(:gitlab_host, name: "gitlab.example.org")
     repo = create(:repository, host: host, full_name: "group/sub/project.rb", private: false)
@@ -66,6 +83,7 @@ class ApiV1ImportanceControllerTest < ActionDispatch::IntegrationTest
     get api_v1_importance_path(page: 2, per_page: 3)
     assert_response :success
     assert_equal [other.id, @repository.id], response.parsed_body.pluck("repository_id")
+    assert_equal api_v1_host_repository_url(@host, @repository), response.parsed_body.last.fetch("repository_url")
     assert_includes response.headers["Link"], "page=3"
     get api_v1_repository_importance_path(@host, hidden.full_name)
     assert_response :not_found
@@ -80,6 +98,12 @@ class ApiV1ImportanceControllerTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test "a query parameter cannot change the group selected by the route" do
+    @client.expects(:query).with(regexp_matches(/WHERE 1\b/), anything).returns([])
+    get api_v1_importance_path(group: "critical")
+    assert_response :success
+  end
+
   test "invalid pages do not query the snapshot" do
     [{ page: 101 }, { page: 0 }, { per_page: 0 }, { page: ["2"] }].each do |params|
       get api_v1_importance_path, params: params
@@ -92,6 +116,14 @@ class ApiV1ImportanceControllerTest < ActionDispatch::IntegrationTest
     get api_v1_top_importance_path(page: 100, per_page: 1)
     assert_response :success
     refute_includes response.headers["Link"], 'rel="next"'
+  end
+
+  test "missing ClickHouse configuration returns an uncached error" do
+    ClickhouseClient.expects(:from_env).raises(KeyError, "key not found: CLICKHOUSE_URL")
+    get @path
+    assert_response :service_unavailable
+    assert_includes response.headers["Cache-Control"], "no-store"
+    assert_nil response.headers["CDN-Cache-Control"]
   end
 
   test "outages return uncached errors" do

@@ -21,10 +21,15 @@ class Api::V1::ImportanceController < Api::V1::ApplicationController
   end
 
   def show
-    repository = @host.find_repository(params[:id].downcase)
+    name = params[:id].downcase
+    repository = @host.find_repository(name)
     unless repository && Repository.visible_for_listing.exists?(id: repository.id)
       return render json: { error: "Repository not found" }, status: :not_found
     end
+    if repository.full_name.downcase != name
+      return redirect_to api_v1_repository_importance_path(@host, repository.full_name), status: :moved_permanently
+    end
+
     render json: entry(repository, RepositoryImportance.find(repository.id))
   end
 

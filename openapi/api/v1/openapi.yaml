@@ -221,7 +221,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/RankedRepository'
         301:
-          description: Redirect to the canonical host name
+          description: Redirect to the canonical host or current repository name
         404:
           description: Repository not found
         503:
