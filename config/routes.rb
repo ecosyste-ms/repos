@@ -22,6 +22,8 @@ Rails.application.routes.draw do
       %w[critical interesting top].each do |group|
         get "importance/#{group}", to: 'importance#index', group: group, as: "#{group}_importance"
       end
+      get 'importance/:host_id/:id', to: 'importance#show', as: :repository_importance,
+        constraints: { host_id: %r{[^/]+}, id: /.+/ }
 
       get 'usage', to: 'usage#index', as: :usage_index
       get 'usage/:ecosystem', to: 'usage#ecosystem', as: :ecosystem_usage
@@ -50,7 +52,6 @@ Rails.application.routes.draw do
           resources :releases, only: [:index, :show]
           resources :manifests, only: [:index]
           member do
-            get :importance, to: 'importance#show'
             get :sbom
             match :ping, via: [:get, :post]
           end

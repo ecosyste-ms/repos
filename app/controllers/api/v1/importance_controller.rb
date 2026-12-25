@@ -21,8 +21,6 @@ class Api::V1::ImportanceController < Api::V1::ApplicationController
   end
 
   def show
-    return if render_shadowed_repository(params[:id], 'importance')
-
     repository = @host.find_repository(params[:id].downcase)
     unless repository && Repository.visible_for_listing.exists?(id: repository.id)
       return render json: { error: "Repository not found" }, status: :not_found

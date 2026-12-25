@@ -195,7 +195,7 @@ paths:
           description: Invalid page or page size
         503:
           description: Repository importance is unavailable
-  /hosts/{hostName}/repositories/{repositoryName}/importance:
+  /importance/{hostName}/{repositoryName}:
     get:
       tags: [Importance]
       summary: Repository importance and critical reasons
@@ -209,6 +209,8 @@ paths:
         - name: repositoryName
           in: path
           required: true
+          description: Full repository name including the owner and any subgroups.
+          example: rails/rails
           schema:
             type: string
       responses:
@@ -218,6 +220,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RankedRepository'
+        301:
+          description: Redirect to the canonical host name
         404:
           description: Repository not found
         503:

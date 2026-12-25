@@ -4,7 +4,7 @@ class ApiV1ImportanceControllerTest < ActionDispatch::IntegrationTest
   setup do
     @host = create(:github_host)
     @repository = create(:github_repository, host: @host, private: false)
-    @path = importance_api_v1_host_repository_path(@host, @repository.full_name)
+    @path = api_v1_repository_importance_path(@host, @repository.full_name)
     @client = mock
     ClickhouseClient.stubs(:from_env).returns(@client)
   end
@@ -34,11 +34,27 @@ class ApiV1ImportanceControllerTest < ActionDispatch::IntegrationTest
     assert_nil response.parsed_body.fetch("importance")
   end
 
-  test "an existing repository named importance keeps its URL" do
-    repo = create(:repository, host: @host, full_name: "#{@repository.full_name}/importance")
-    get @path
+  test "importance accepts nested repository names with dots" do
+    host = create(:gitlab_host, name: "gitlab.example.org")
+    repo = create(:repository, host: host, full_name: "group/sub/project.rb", private: false)
+    @client.expects(:query).with(anything, database: "repos_importance", id: repo.id).returns([row(repo)])
+    get "/api/v1/importance/gitlab.example.org/group/sub/project.rb"
+    assert_response :success
+    assert_equal repo.id, response.parsed_body["repository_id"]
+  end
+
+  test "repositories named importance keep conditional requests and rename redirects" do
+    repo = create(:repository, host: @host, full_name: "org/importance")
+    path = "/api/v1/hosts/GitHub/repositories/org/importance"
+    get path
     assert_response :success
     assert_equal repo.id, response.parsed_body["id"]
+    get path, headers: { "If-Modified-Since" => repo.reload.updated_at.httpdate }
+    assert_response :not_modified
+
+    repo.update!(full_name: "org/renamed")
+    get path
+    assert_redirected_to api_v1_host_repository_path(@host, repo.full_name)
   end
 
   test "list keeps rank order and pagination while excluding invisible repositories" do
@@ -51,7 +67,7 @@ class ApiV1ImportanceControllerTest < ActionDispatch::IntegrationTest
     assert_response :success
     assert_equal [other.id, @repository.id], response.parsed_body.pluck("repository_id")
     assert_includes response.headers["Link"], "page=3"
-    get importance_api_v1_host_repository_path(@host, hidden.full_name)
+    get api_v1_repository_importance_path(@host, hidden.full_name)
     assert_response :not_found
   end
 
