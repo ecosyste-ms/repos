@@ -135,6 +135,93 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Repository'
+  /importance:
+    get:
+      tags: [Importance]
+      summary: Ranked repositories in the snapshot
+      operationId: repositoryImportance
+      parameters:
+        - $ref: '#/components/parameters/ImportancePage'
+        - $ref: '#/components/parameters/ImportanceLimit'
+      responses:
+        200:
+          $ref: '#/components/responses/ImportanceList'
+        400:
+          description: Invalid page or page size
+        503:
+          description: Repository importance is unavailable
+  /importance/critical:
+    get:
+      tags: [Importance]
+      summary: Critical repositories
+      operationId: criticalRepositories
+      parameters:
+        - $ref: '#/components/parameters/ImportancePage'
+        - $ref: '#/components/parameters/ImportanceLimit'
+      responses:
+        200:
+          $ref: '#/components/responses/ImportanceList'
+        400:
+          description: Invalid page or page size
+        503:
+          description: Repository importance is unavailable
+  /importance/interesting:
+    get:
+      tags: [Importance]
+      summary: Interesting repositories
+      operationId: interestingRepositories
+      parameters:
+        - $ref: '#/components/parameters/ImportancePage'
+        - $ref: '#/components/parameters/ImportanceLimit'
+      responses:
+        200:
+          $ref: '#/components/responses/ImportanceList'
+        400:
+          description: Invalid page or page size
+        503:
+          description: Repository importance is unavailable
+  /importance/top:
+    get:
+      tags: [Importance]
+      summary: Repositories in the global top 1%
+      operationId: topRepositories
+      parameters:
+        - $ref: '#/components/parameters/ImportancePage'
+        - $ref: '#/components/parameters/ImportanceLimit'
+      responses:
+        200:
+          $ref: '#/components/responses/ImportanceList'
+        400:
+          description: Invalid page or page size
+        503:
+          description: Repository importance is unavailable
+  /hosts/{hostName}/repositories/{repositoryName}/importance:
+    get:
+      tags: [Importance]
+      summary: Repository importance and critical reasons
+      operationId: getHostRepositoryImportance
+      parameters:
+        - name: hostName
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: repositoryName
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        200:
+          description: A public repository has null importance if it has no entry in the snapshot.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RankedRepository'
+        404:
+          description: Repository not found
+        503:
+          description: Repository importance is unavailable
   /usage:
     get:
       summary: "Get package usage ecosystems"
@@ -1143,6 +1230,32 @@ paths:
               schema:
                 $ref: '#/components/schemas/Release'
 components:
+  parameters:
+    ImportancePage:
+      name: page
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 1
+    ImportanceLimit:
+      name: per_page
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 1000
+        default: 100
+  responses:
+    ImportanceList:
+      description: Repositories in global rank order. Ties use ascending repository ID. Pages can be shorter when repositories are no longer visible.
+      content:
+        application/json:
+          schema:
+            type: array
+            items:
+              $ref: '#/components/schemas/RankedRepository'
   schemas:
     UsageFilterError:
       type: object
@@ -1215,6 +1328,54 @@ components:
         can_crawl_api:
           type: boolean
           description: Whether API crawling is allowed by robots.txt
+    RankedRepository:
+      type: object
+      properties:
+        repository_id:
+          type: integer
+          format: int64
+        host:
+          type: string
+        full_name:
+          type: string
+        repository_url:
+          type: string
+          format: uri
+        importance:
+          $ref: '#/components/schemas/RepositoryImportance'
+    RepositoryImportance:
+      type: object
+      nullable: true
+      properties:
+        critical:
+          type: boolean
+        interesting:
+          type: boolean
+          description: Includes all critical repositories and projects with broader evidence of attention, usage or distribution.
+        top_one_percent:
+          type: boolean
+          description: Global top 1% by score, including ties at the cutoff.
+        critical_reasons:
+          type: array
+          items:
+            type: string
+            enum: [critical_package, top_package_usage, multiple_distribution_families, distribution_and_high_attention]
+        attention_percent:
+          type: number
+          nullable: true
+          description: Percentage of starred repositories in the same host or forge group with more stars. Zero is best. Unstarred repositories have no rank.
+        package_usage_percent:
+          type: number
+          nullable: true
+          description: Best usage percentile across the repository's packages within their registries. Zero is best. Only the top 10% have a value.
+        global_rank:
+          type: integer
+          format: int64
+          description: Rank across public repositories by (stars + 1) times (largest dependent repository count for any package + 1). Ranks start at 1 and ties share a rank.
+        observed_on:
+          type: string
+          format: date
+          description: Date of the snapshot.
     Repository:
       type: object
       properties:

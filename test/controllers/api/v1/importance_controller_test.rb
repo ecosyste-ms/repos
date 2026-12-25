@@ -1,0 +1,90 @@
+require "test_helper"
+
+class ApiV1ImportanceControllerTest < ActionDispatch::IntegrationTest
+  setup do
+    @host = create(:github_host)
+    @repository = create(:github_repository, host: @host, private: false)
+    @path = importance_api_v1_host_repository_path(@host, @repository.full_name)
+    @client = mock
+    ClickhouseClient.stubs(:from_env).returns(@client)
+  end
+
+  def row(repository)
+    { "repository_id" => repository.id.to_s, "critical" => 1, "interesting" => 1, "top_one" => 0,
+      "reasons" => 7, "attention_percent" => nil, "package_percent" => 0,
+      "score_rank" => "4000000", "observed" => "2026-12-25" }
+  end
+
+  test "repository breakdown preserves overlapping reasons, nulls and zero percentiles" do
+    @client.expects(:query).with(anything, database: "repos_importance", id: @repository.id).returns([row(@repository)])
+    get @path
+    assert_response :success
+    assert_equal @repository.id, response.parsed_body["repository_id"]
+    assert_equal({
+      "critical" => true, "interesting" => true, "top_one_percent" => false,
+      "critical_reasons" => %w[critical_package top_package_usage multiple_distribution_families],
+      "attention_percent" => nil, "package_usage_percent" => 0, "global_rank" => 4000000, "observed_on" => "2026-12-25"
+    }, response.parsed_body.fetch("importance"))
+  end
+
+  test "a public repository outside the snapshot has no classification" do
+    @client.expects(:query).returns([])
+    get @path
+    assert_response :success
+    assert_nil response.parsed_body.fetch("importance")
+  end
+
+  test "an existing repository named importance keeps its URL" do
+    repo = create(:repository, host: @host, full_name: "#{@repository.full_name}/importance")
+    get @path
+    assert_response :success
+    assert_equal repo.id, response.parsed_body["id"]
+  end
+
+  test "list keeps rank order and pagination while excluding invisible repositories" do
+    other = create(:repository, private: false)
+    hidden = create(:hidden_repository, host: @host, private: false)
+    create(:hidden_owner, host: @host)
+    rows = [other, hidden, @repository, create(:repository)].map { |repo| row(repo) }
+    @client.expects(:query).with(anything, { database: "repos_importance", limit: 4, offset: 3 }).returns(rows)
+    get api_v1_importance_path(page: 2, per_page: 3)
+    assert_response :success
+    assert_equal [other.id, @repository.id], response.parsed_body.pluck("repository_id")
+    assert_includes response.headers["Link"], "page=3"
+    get importance_api_v1_host_repository_path(@host, hidden.full_name)
+    assert_response :not_found
+  end
+
+  test "group routes select their own rankings" do
+    { "critical" => "critical", "interesting" => "interesting", "top" => "top_one" }.each do |group, column|
+      @client.expects(:query).with(regexp_matches(/WHERE #{column}\b/), anything).returns([])
+      get "/api/v1/importance/#{group}"
+      assert_response :success
+      assert_equal [], response.parsed_body
+    end
+  end
+
+  test "invalid pages do not query the snapshot" do
+    [{ page: 101 }, { page: 0 }, { per_page: 0 }, { page: ["2"] }].each do |params|
+      get api_v1_importance_path, params: params
+      assert_response :bad_request
+    end
+  end
+
+  test "the final accessible page does not link to page 101" do
+    @client.expects(:query).returns([row(@repository), row(@repository)])
+    get api_v1_top_importance_path(page: 100, per_page: 1)
+    assert_response :success
+    refute_includes response.headers["Link"], 'rel="next"'
+  end
+
+  test "outages return uncached errors" do
+    @client.expects(:query).twice.raises(ClickhouseClient::Error)
+    [@path, api_v1_importance_path].each do |path|
+      get path
+      assert_response :service_unavailable
+      assert_includes response.headers["Cache-Control"], "no-store"
+      assert_nil response.headers["CDN-Cache-Control"]
+    end
+  end
+end
