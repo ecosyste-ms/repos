@@ -1,0 +1,41 @@
+<% @meta_title = "Repository importance" %>
+<% @meta_description = "Browse public repositories by attention and package rankings." %>
+
+<div class="container-sm pt-3">
+  <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-2">
+    <h1 class="mb-0">Repository importance</h1>
+    <%= link_to "How the rankings work", "https://github.com/ecosyste-ms/repos/blob/main/docs/repository-importance.md" %>
+  </div>
+  <p>A project can qualify as critical through package usage or distribution coverage even with few stars.</p>
+  <% if @entries.any? %>
+    <p class="small text-muted mb-2">
+      Snapshot of <%= @observed_on %>. Lower percentages mean a higher rank. Stars measure attention.
+    </p>
+    <table class="table table-hover align-middle">
+      <thead>
+        <tr>
+          <th scope="col" class="text-end">Position</th>
+          <th scope="col">Repository</th>
+          <th scope="col" class="text-end d-none d-md-table-cell">Attention</th>
+          <th scope="col" class="text-end d-none d-md-table-cell">Package usage</th>
+        </tr>
+      </thead>
+      <tbody>
+        <% @entries.each do |repository, importance, position| %>
+          <tr>
+            <td class="text-end"><%= number_with_delimiter position %></td>
+            <td class="text-break">
+              <%= link_to repository.full_name, repository_importance_path(repository.host, repository), class: "fw-semibold" %>
+              <small class="text-muted d-block"><%= repository.host.name %></small>
+            </td>
+            <td class="text-end d-none d-md-table-cell"><%= importance_percent importance[:attention_percent] %></td>
+            <td class="text-end d-none d-md-table-cell"><%= importance_percent importance[:package_usage_percent] %></td>
+          </tr>
+        <% end %>
+      </tbody>
+    </table>
+  <% else %>
+    <p>No visible repositories on this page.</p>
+  <% end %>
+  <%== pagy_bootstrap_nav(@pagy) if @pagy.pages && @pagy.pages > 1 %>
+</div>

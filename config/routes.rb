@@ -13,17 +13,19 @@ Rails.application.routes.draw do
   mount Sidekiq::Web => "/sidekiq"
   mount PgHero::Engine, at: "pghero"
 
+  concern :importance_routes do
+    get 'importance', to: 'importance#index', as: :importance
+    get 'importance/:host_id/:id', to: 'importance#show', as: :repository_importance,
+      constraints: { host_id: %r{[^/]+}, id: /.+/ }
+  end
+
   namespace :api, :defaults => {:format => :json} do
     namespace :v1 do
-
       resources :topics, only: [:index, :show], constraints: { id: /.*/ }
-
-      get 'importance', to: 'importance#index', as: :importance
+      concerns :importance_routes
       %w[critical interesting top].each do |group|
         get "importance/#{group}", to: 'importance#index', group: group, as: "#{group}_importance"
       end
-      get 'importance/:host_id/:id', to: 'importance#show', as: :repository_importance,
-        constraints: { host_id: %r{[^/]+}, id: /.+/ }
 
       get 'usage', to: 'usage#index', as: :usage_index
       get 'usage/:ecosystem', to: 'usage#ecosystem', as: :ecosystem_usage
@@ -76,6 +78,7 @@ Rails.application.routes.draw do
     end
   end
 
+  concerns :importance_routes
   get '/usage', to: 'usage#index', as: :usage_index
   get 'usage/:ecosystem', to: 'usage#ecosystem', as: :ecosystem_usage
   get 'usage/:ecosystem/:name', to: 'usage#show', as: :usage, constraints: { name: /.*/ }, defaults: { format: :html }

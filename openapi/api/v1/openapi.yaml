@@ -1253,7 +1253,7 @@ components:
         default: 100
   responses:
     ImportanceList:
-      description: Repositories in global rank order. Ties use ascending repository ID. Pages can be shorter when repositories are no longer visible.
+      description: Repositories ordered by attention, package usage and distribution coverage. Ties use global rank and then repository ID. The global_rank field still measures stars and dependent repositories. Pages can be shorter when repositories are no longer visible.
       content:
         application/json:
           schema:

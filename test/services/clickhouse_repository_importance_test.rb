@@ -112,6 +112,30 @@ class ClickhouseRepositoryImportanceTest < ActiveSupport::TestCase
     assert_equal [5, 8, 10], critical.keys.sort
   end
 
+  test "normalised usage can outweigh distribution coverage without changing global rank" do
+    execute(<<~SQL)
+      INSERT INTO packages (id,registry_id,repository_id,name,downloads,dependent_packages_count,rankings) VALUES
+        (31,1,9,'org/used',50,5,'{"downloads":2,"dependent_packages_count":3}')
+    SQL
+    publish(stage("1_build"))
+    rows = RepositoryImportance.ranked("top", Pagy::Countless.new, client: @client, database: @database)
+    assert_equal [9, 8], rows.keys
+    assert_equal [1, 1], rows.values.pluck(:global_rank)
+    refute rows[9][:critical]
+    assert_equal 2.5, rows[9][:package_usage_percent]
+  end
+
+  test "missing usage falls back to dependent rank at 100 dependents" do
+    execute(<<~SQL)
+      INSERT INTO packages (id,registry_id,repository_id,name,dependent_repos_count) VALUES
+        (31,1,4,'org/tool',100), (32,1,5,'other/app',99)
+    SQL
+    publish(stage("1_build"))
+    scores = execute("SELECT display_score FROM repository_importance WHERE repository_id IN (4,5) ORDER BY repository_id").body.lines.map(&:to_f)
+    assert_in_delta 0.5 / 1002.5 + 1.0 / 1001, scores.first, 1e-12
+    assert_in_delta 0.5 / 1001, scores.last, 1e-12
+  end
+
   test "keeps internal Go usage interesting, counts distribution lineages and includes star ties" do
     publish(stage("1_build"))
     importance = RepositoryImportance.find(8, client: @client, database: @database)

@@ -1,4 +1,4 @@
--- Run one builder at a time with clickhouse-client --multiquery --database analytics
+-- Run one builder at a time with clickhouse-client --multiquery --database repos_importance
 -- --param_source=repos_peerdb --param_packages=peerdb --param_repos=repos --param_min_host=500
 -- After an interrupted publication the publishing table may hold the old generation.
 -- Check its UUID against the publication request before retrying (see 2_publish.sql).
@@ -163,9 +163,19 @@ SELECT rid AS repository_id, stars, forks, dependents, toFloat32(star_percent) A
        toUInt8(critical OR stars >= 11 OR high_attention OR usage_percent IS NOT NULL
                OR dependents >= 1000 OR families > 0) AS interesting,
        toUInt8((score_rank - 1) * 100 < population) AS top_one,
+       -- Average the first and last positions of each tie before combining ranks.
+       if(isNotNull(attention_percent), 1. / (1000 + (rank() OVER attention_order + count() OVER attention_order) / 2), 0.)
+       + if(isNotNull(package_percent), 1. / (1000 + (rank() OVER usage_order + count() OVER usage_order) / 2), 0.)
+       + if(families > 0, 0.5 / (1000 + (rank() OVER family_order + count() OVER family_order) / 2), 0.)
+       + if(isNull(package_percent) AND dependents >= 100,
+            1. / (1000 + (rank() OVER dependent_order + count() OVER dependent_order) / 2), 0.) AS display_score,
        (SELECT any(observation) FROM registries) AS observed
 FROM metrics INNER JOIN score_ranks USING (score)
-WHERE interesting OR top_one;
+WHERE interesting OR top_one
+WINDOW attention_order AS (ORDER BY attention_percent NULLS LAST),
+       usage_order AS (ORDER BY package_percent NULLS LAST),
+       family_order AS (ORDER BY families DESC),
+       dependent_order AS (ORDER BY dependents DESC);
 
 OPTIMIZE TABLE repository_importance_build FINAL;
 SELECT uuid FROM system.tables WHERE database = currentDatabase() AND name = 'repository_importance_build';

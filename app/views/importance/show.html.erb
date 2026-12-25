@@ -1,0 +1,44 @@
+<% @meta_title = "#{@repository.full_name} | Repository importance" %>
+<div class="container-sm pt-3">
+  <%= link_to "Repository importance", importance_path %>
+  <h1 class="text-break mt-2"><%= link_to @repository.full_name, host_repository_path(@host, @repository) %></h1>
+  <p class="text-muted">
+    <%= @host.name %>
+    <% if @importance %>
+      · <%= @importance[:observed_on] %>
+    <% end %>
+  </p>
+
+  <% if @importance %>
+    <dl class="row border-top border-bottom py-3 mb-4 gy-2">
+      <dt class="col-6 col-md-4">Global rank</dt>
+      <dd class="col-6 col-md-8 mb-0">
+        <%= number_with_delimiter @importance[:global_rank] %>
+        <% if @importance[:top_one_percent] %>
+          (top 1%)
+        <% end %>
+      </dd>
+      <dt class="col-6 col-md-4">Attention</dt>
+      <dd class="col-6 col-md-8 mb-0"><%= importance_percent @importance[:attention_percent] %></dd>
+      <dt class="col-6 col-md-4">Package usage</dt>
+      <dd class="col-6 col-md-8 mb-0"><%= importance_percent @importance[:package_usage_percent] %></dd>
+    </dl>
+    <% if @importance[:critical] %>
+      <h2 class="h4">Why this repository is critical</h2>
+      <ul>
+        <% @importance[:critical_reasons].each do |reason| %>
+          <li><%= ImportanceHelper::CRITICAL_REASONS.fetch(reason) %></li>
+        <% end %>
+      </ul>
+    <% elsif @importance[:interesting] %>
+      <p>This repository qualifies as interesting.</p>
+    <% end %>
+    <p class="text-muted small">Lower percentages mean higher ranks. We compare stars within a host or forge group and package usage within each registry.</p>
+  <% else %>
+    <p>This repository has no entry in the current snapshot. The snapshot covers interesting repositories and the global top 1%.</p>
+  <% end %>
+  <div class="d-flex gap-3 flex-wrap">
+    <%= link_to "How the rankings work", "https://github.com/ecosyste-ms/repos/blob/main/docs/repository-importance.md" %>
+    <%= link_to "JSON API", api_v1_repository_importance_path(@host, @repository) %>
+  </div>
+</div>
