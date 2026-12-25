@@ -169,13 +169,16 @@ class ClickhouseDependentRepositoriesTest < ActiveSupport::TestCase
       (41, 11, 'go', '../foo'), (42, 11, 'go', 'golang.org/x/mod'),
       (43, 11, 'go', '<input>'), (44, 11, 'custom', 'foo:bar'),
       (45, 11, 'custom', 'bad\\nname'), (46, 13, 'npm', '!!END'),
-      (47, 11, 'rubygems', '-rails'), (48, 11, 'rubygems', '.cat'), (49, 11, 'npm', '-')
+      (47, 11, 'rubygems', '-rails'), (48, 11, 'rubygems', '.cat'), (49, 11, 'npm', '-'),
+      (50, 11, 'npm', '@user/_package'), (51, 11, 'npm', '@_sh/strapi-plugin-ckeditor'),
+      (52, 11, 'npm', '_package'), (53, 11, 'npm', '@types')
     SQL
     rebuild
 
     ranks = UsageRankings.new(client: @client)
     expected = {
-      "npm" => %w[- @types/react torch], "pypi" => %w[Torch torch zope.interface],
+      "npm" => %w[- @_sh/strapi-plugin-ckeditor @types/react @user/_package torch],
+      "pypi" => %w[Torch torch zope.interface],
       "rubygems" => %w[.cat rack-test], "alpm" => %w[libc++],
       "go" => %w[golang.org/x/mod], "custom" => %w[foo:bar]
     }
