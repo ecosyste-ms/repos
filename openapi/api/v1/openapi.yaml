@@ -368,12 +368,98 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/DependencyWithRepository'
+  /requirements/{ecosystem}/{package}:
+    get:
+      summary: List the 20 most common requirements for a package
+      operationId: usagePackageRequirements
+      description: |
+        Counts each repository once per exact requirement string in the ClickHouse snapshot.
+        Of the top 20 strings, only those with a visible contributing repository appear.
+        Counts include all snapshot contributors, so the live repository list can be shorter.
+        Missing and empty requirements are excluded. Ties sort by requirement text.
+        Both optional filters apply to the same declaration. An unknown package in a lowercase ecosystem returns an empty array.
+      parameters:
+        - name: ecosystem
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: package
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: kind
+          in: query
+          schema:
+            type: string
+            enum: [runtime, development]
+        - name: file_kind
+          in: query
+          schema:
+            type: string
+            enum: [manifest, lockfile]
+        - name: clickhouse
+          in: query
+          description: Set to true to override the ecosystem default. This endpoint requires ClickHouse.
+          schema:
+            type: boolean
+      responses:
+        200:
+          description: Requirements ordered by descending repository count
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 20
+                items:
+                  type: object
+                  required: [requirement, dependents_count]
+                  properties:
+                    requirement:
+                      type: string
+                      example: "^16.13.1"
+                    dependents_count:
+                      type: integer
+                      format: int64
+        400:
+          description: Invalid declaration filters or ClickHouse disabled for this request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UsageFilterError'
+        404:
+          description: No exact match for the supplied mixed-case ecosystem and package
+        503:
+          description: Declaration data temporarily unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UsageFilterError'
   /usage/{ecosystem}/{package}/dependent_repositories:
     get:
       summary: "Get dependent repositories for a package"
       operationId: "usagePackageDependentRepositories"
-      description: "The kind, file_kind, language and host_name filters require ClickHouse. Blank values for these filters are ignored. If you specify both kind and file_kind, the same dependency declaration must match both."
+      description: |
+        The kind, file_kind, language, host_name and requirements[] filters require ClickHouse.
+        Blank kind, file_kind, language and host_name values are ignored.
+        All supplied declaration filters must match the same dependency declaration.
       parameters:
+        - name: 'requirements[]'
+          in: query
+          description: |
+            Repeat this parameter to match any of up to 20 exact requirement strings.
+            Commas are part of the string. The same declaration must match the selected
+            requirement, kind and file_kind. Requires ClickHouse.
+          style: form
+          explode: true
+          schema:
+            type: array
+            minItems: 1
+            maxItems: 20
+            items:
+              type: string
+            example: [">=1,<2", "2.0"]
         - name: clickhouse
           in: query
           description: Use ClickHouse or select PostgreSQL explicitly. Omit to use the ecosystem default.

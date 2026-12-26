@@ -36,6 +36,196 @@ class ClickhouseUsageTest < ActionDispatch::IntegrationTest
     client
   end
 
+  def setup_declarations
+    setup_clickhouse
+    ENV["CLICKHOUSE_DEPENDENT_REPOSITORIES"] = "*"
+    table = "#{@database}.dependent_repositories"
+    @admin.post("", "TRUNCATE TABLE #{table}")
+    @admin.post("", <<~SQL)
+      ALTER TABLE #{table} ADD COLUMN language String DEFAULT 'Ruby', ADD COLUMN dependency_flags UInt16,
+        ADD COLUMN declarations Array(Tuple(requirements Nullable(String),
+          manifest_kind LowCardinality(Nullable(String)), kind LowCardinality(Nullable(String))))
+    SQL
+    @admin.post("", <<~SQL)
+      INSERT INTO #{table} (id, ecosystem, package_name, dependency_flags, declarations) VALUES
+        (#{@repos[0].id}, 'pypi', 'torch', 36, [('>=1,<2','manifest','runtime'),
+          ('>=1,<2','manifest','runtime'), ('1.5','lockfile','development')]),
+        (#{@repos[1].id}, 'pypi', 'torch', 4, [('1.5','manifest','runtime'), ('','manifest','runtime')]),
+        (#{@repos[2].id}, 'pypi', 'torch', 4, [('2.0','manifest','runtime'), (NULL,'manifest','runtime')])
+    SQL
+    @requirements_url = api_v1_usage_requirements_url("pypi", "torch")
+  end
+
+  test "popular requirements count each repository once and cache by snapshot and declaration filters" do
+    setup_declarations
+    Rails.stubs(:cache).returns(ActiveSupport::Cache::MemoryStore.new)
+    get @requirements_url
+    assert_response :success
+    assert_equal "max-age=300, must-revalidate", response.headers["CDN-Cache-Control"]
+    assert_equal [["1.5", 2], ["2.0", 1], [">=1,<2", 1]], response.parsed_body.pluck("requirement", "dependents_count")
+    get @requirements_url, params: { kind: "development", file_kind: "lockfile" }
+    assert_equal [["1.5", 1]], response.parsed_body.pluck("requirement", "dependents_count")
+    get @requirements_url, params: { kind: "runtime", file_kind: "lockfile" }
+    assert_equal [], response.parsed_body
+
+    table = "#{@database}.dependent_repositories"
+    @admin.post("", "TRUNCATE TABLE #{table}")
+    get @requirements_url
+    assert_equal 3, response.parsed_body.size
+    @admin.post("", "RENAME TABLE #{table} TO #{@database}.previous")
+    @admin.post("", "CREATE TABLE #{table} AS #{@database}.previous ENGINE = Memory")
+    get @requirements_url
+    assert_equal [], response.parsed_body
+  end
+
+  test "successful empty summaries are cached" do
+    setup_declarations
+    Rails.stubs(:cache).returns(ActiveSupport::Cache::MemoryStore.new)
+    filters = { kind: "runtime", file_kind: "lockfile" }
+    get @requirements_url, params: filters
+    assert_equal [], response.parsed_body
+    @admin.post("", <<~SQL)
+      INSERT INTO #{@database}.dependent_repositories (id, ecosystem, package_name, dependency_flags, declarations)
+      VALUES (#{@repos.first.id}, 'pypi', 'torch', 64, [('new', 'lockfile', 'runtime')])
+    SQL
+    get @requirements_url, params: filters
+    assert_equal [], response.parsed_body
+  end
+
+  test "cached requirement text needs a visible contributor" do
+    setup_declarations
+    Rails.stubs(:cache).returns(ActiveSupport::Cache::MemoryStore.new)
+    get @requirements_url
+    assert_equal 3, response.parsed_body.size
+    create(:owner, host: @repos.first.host, login: "ORG", hidden: true)
+    Repository.stubs(:blocked_topics).returns(["blocked"])
+    @repos.last.update_column(:topics, ["blocked"])
+    get @requirements_url
+    assert_equal [{ "requirement" => "1.5", "dependents_count" => 2 }], response.parsed_body
+    get @requirements_url, params: { kind: "development" }
+    assert_equal [], response.parsed_body
+  end
+
+  test "a visible contributor outside the cached sample keeps the requirement visible" do
+    setup_declarations
+    Rails.stubs(:cache).returns(ActiveSupport::Cache::MemoryStore.new)
+    ids = create_list(:repository, 8, private: true).map(&:id) << @repos.last.id
+    @admin.post("", <<~SQL)
+      INSERT INTO #{@database}.dependent_repositories (id, ecosystem, package_name, dependency_flags, declarations)
+      SELECT arrayJoin([#{ids.first(8).join(",")}]), 'pypi', 'torch', 4, [('2.0', 'manifest', 'runtime')]
+    SQL
+
+    # Each of nine contributors takes a turn as the only visible one in a fixed sample of eight.
+    ids.each do |id|
+      Repository.where(id: ids).update_all(private: true)
+      Repository.where(id: id).update_all(private: false)
+      get @requirements_url, params: { kind: "runtime" }
+      assert_equal ["2.0", 9], response.parsed_body.first.values_at("requirement", "dependents_count")
+    end
+    Repository.where(id: ids).update_all(private: true)
+    get @requirements_url, params: { kind: "runtime" }
+    refute_includes response.parsed_body.pluck("requirement"), "2.0"
+  end
+
+  test "a failed summary is retried on the next request" do
+    setup_declarations
+    Rails.stubs(:cache).returns(ActiveSupport::Cache::MemoryStore.new)
+    table = "#{@database}.dependent_repositories"
+    @admin.post("", "ALTER TABLE #{table} RENAME COLUMN declarations TO unavailable")
+    get @requirements_url
+    assert_response :service_unavailable
+    assert_includes response.headers["Cache-Control"], "no-store"
+    @admin.post("", "ALTER TABLE #{table} RENAME COLUMN unavailable TO declarations")
+    get @requirements_url
+    assert_response :success
+    assert_equal 3, response.parsed_body.size
+  end
+
+  test "exact filters preserve backslashes, tabs and Unicode at the twenty value limit" do
+    setup_declarations
+    requirement = "file:..\\café\t1"
+    @admin.post("", <<~SQL)
+      INSERT INTO #{@database}.dependent_repositories (id, ecosystem, package_name, dependency_flags, declarations)
+      SELECT #{@repos.first.id}, 'npm', 'escaped', 4, [(unhex('#{requirement.unpack1("H*")}'), 'manifest', 'runtime')]
+    SQL
+    values = Array.new(18, "other") + [requirement, requirement]
+    get api_v1_usage_dependent_repositories_url("npm", "escaped"), params: { requirements: values }
+    assert_response :success
+    assert_equal [@repos.first.id], response.parsed_body.pluck("id")
+  end
+
+  test "requirement filters combine with repository filters and sorting" do
+    setup_declarations
+    get @url, params: { requirements: ["1.5", "2.0"], language: "ruby", fork: "false", sort: "id", order: "desc" }
+    assert_equal @repos.map(&:id).sort.reverse, response.parsed_body.pluck("id")
+    get @url, params: { requirements: ["1.5"], fork: "true" }
+    assert_equal [], response.parsed_body
+  end
+
+  test "a failed existence count cannot turn an empty filtered page into success" do
+    client = mock
+    ClickhouseClient.stubs(:from_env).returns(client)
+    client.expects(:query).with { |sql, _| sql.include?("SELECT id") }.returns([])
+    client.expects(:query).with { |sql, _| sql.include?("count()") }.raises(ClickhouseClient::Error)
+    get @url, params: { clickhouse: "true", requirements: ["missing"] }
+    assert_response :service_unavailable
+    assert_includes response.headers["Cache-Control"], "no-store"
+    assert_nil response.headers["CDN-Cache-Control"]
+  end
+
+  test "scoped packages return the top twenty requirements without shadowing package paths" do
+    setup_declarations
+    @admin.post("", <<~SQL)
+      INSERT INTO #{@database}.dependent_repositories (id, ecosystem, package_name, declarations)
+      SELECT #{@repos.first.id}, 'npm', '@scope/ui', arrayMap(n -> (toString(n), 'manifest', 'runtime'), range(25))
+    SQL
+    get api_v1_usage_requirements_url("npm", "@scope/ui")
+    assert_response :success
+    assert_equal (0...25).map(&:to_s).sort.first(20), response.parsed_body.pluck("requirement")
+    get api_v1_usage_requirements_url("npm", "@scope/ui"), params: { kind: "invalid" }
+    assert_response :bad_request
+    get api_v1_usage_requirements_url("npm", "@scope/ui"), params: { clickhouse: "false" }
+    assert_response :bad_request
+  end
+
+  test "requirement lists keep ranges intact and match kind and file on the same declaration" do
+    setup_declarations
+    filters = { requirements: ["1.5", "2.0"], kind: "runtime", file_kind: "manifest", per_page: 1 }
+    get @url, params: filters
+    assert_response :success
+    assert_equal [@repos[1].id], response.parsed_body.pluck("id")
+    next_url = response.headers.fetch("Link")[/<([^>]+)>;\s*rel="?next/, 1]
+    assert next_url
+    get next_url
+    assert_response :success
+    assert_equal [@repos[2].id], response.parsed_body.pluck("id")
+    get @url, params: { requirements: [">=1,<2"] }
+    assert_equal [@repos.first.id], response.parsed_body.pluck("id")
+    get @url, params: { requirements: ["1"] }
+    assert_equal [], response.parsed_body
+    get @url, params: { requirements: ["1.5", ">=1,<2"], after_id: @repos.first.id }
+    assert_equal [@repos[1].id], response.parsed_body.pluck("id")
+  end
+
+  test "invalid or unavailable requirements never return an unfiltered listing" do
+    setup_clickhouse
+    ENV["CLICKHOUSE_DEPENDENT_REPOSITORIES"] = "*"
+    ["1.0", { value: "1" }, Array.new(21, "1")].each do |value|
+      get @url, params: { requirements: value }
+      assert_response :bad_request
+    end
+    get @url, params: { requirements: ["1"], clickhouse: "false" }
+    assert_response :bad_request
+    get @url, params: { requirements: ["1"] }
+    assert_response :service_unavailable
+    assert_includes response.headers["Cache-Control"], "no-store"
+    get @url, params: { requirements: ["1"], host_name: "unknown.example" }
+    assert_response :service_unavailable
+    get api_v1_usage_requirements_url("pypi", "torch")
+    assert_response :service_unavailable
+    assert_includes response.headers["Cache-Control"], "no-store"
+  end
+
   test "filters match the same declaration and combine with repository filters and pagination" do
     setup_clickhouse
     table = "#{@database}.dependent_repositories"
@@ -273,6 +463,8 @@ class ClickhouseUsageTest < ActionDispatch::IntegrationTest
 
   test "a differently cased ecosystem still requires an exact usage or dependency" do
     ClickhouseClient.expects(:from_env).never
+    get api_v1_usage_requirements_url("PyPI", "torch"), params: { clickhouse: "true" }
+    assert_response :not_found
     get api_v1_usage_dependent_repositories_url("PyPI", "torch"), params: { clickhouse: "true" }
     assert_response :not_found
     get api_v1_usage_dependent_repositories_url("PyPI", "torch"), params: { clickhouse: "true", kind: "runtime" }

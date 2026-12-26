@@ -17,7 +17,7 @@ class ClickhouseDependentRepositories
       @deadline = deadline
     end
 
-    def query(sql, bindings)
+    def query(sql, bindings = {})
       read(sql, bindings)
     rescue Faraday::TimeoutError
       raise if @retried
@@ -36,7 +36,7 @@ class ClickhouseDependentRepositories
   end
 
   def initialize(ecosystem, package_name, after_id: nil, fork: nil, archived: nil, starred: nil,
-                 min_stars: nil, host_id: nil, language: nil, kind: nil, file_kind: nil,
+                 min_stars: nil, host_id: nil, language: nil, kind: nil, file_kind: nil, requirements: nil,
                  retry_deadline: nil, client: ClickhouseClient.from_env)
     @client = retry_deadline ? BudgetedClient.new(client, retry_deadline) : client
     @params = { ecosystem: ecosystem.downcase, package: package_name }
@@ -60,9 +60,19 @@ class ClickhouseDependentRepositories
       @conditions << "lowerUTF8(language) = lowerUTF8({language:String})"
       @params[:language] = language
     end
+    @declaration_params = { kind: kind, file_kind: file_kind }.compact
     if kind || file_kind
       @conditions << "bitAnd(dependency_flags, {mask:UInt16}) != 0"
       @params[:mask] = declaration_mask(kind, file_kind)
+    end
+    if requirements
+      @params.merge!(@declaration_params)
+      values = requirements.uniq.each_with_index.map do |value, index|
+        # HTTP query parameters use ClickHouse escape sequences for backslashes.
+        @params[:"req#{index}"] = value.unpack1("H*")
+        "unhex({req#{index}:String})"
+      end
+      @conditions << "arrayExists(d -> d.requirements IN (#{values.join(', ')})#{declaration_filters}, declarations)"
     end
     if after_id
       @params[:after] = integer_filter(after_id)
@@ -85,6 +95,61 @@ class ClickhouseDependentRepositories
     kinds.fetch(kind) & files.fetch(file_kind)
   rescue KeyError
     raise InvalidFilter
+  end
+
+  def declaration_filters
+    sql = +""
+    sql << " AND d.kind = {kind:String}" if @declaration_params[:kind]
+    sql << " AND d.manifest_kind = {file_kind:String}" if @declaration_params[:file_kind]
+    sql
+  end
+
+  def check_declarations!
+    query("declarations", "LIMIT 0")
+  end
+
+  def popular_requirements
+    generation = @client.query(<<~SQL).first&.fetch("generation")
+      SELECT uuid AS generation FROM system.tables
+      WHERE database = currentDatabase() AND name = 'dependent_repositories'
+    SQL
+    raise ClickhouseClient::Error, "Missing dependent repositories" unless generation
+
+    bindings = @params.merge(@declaration_params)
+    key = Digest::SHA256.hexdigest(bindings.to_json)
+    rows = Rails.cache.fetch(["popular-requirements", generation, key], expires_in: 1.hour, race_condition_ttl: 10.seconds) do
+      @client.query(<<~SQL, bindings)
+        SELECT requirement, count() AS dependents_count, groupArray(8)(id) AS contributors
+        FROM (
+          SELECT id, arrayJoin(arrayDistinct(arrayMap(d -> d.requirements,
+            arrayFilter(d -> notEmpty(d.requirements)#{declaration_filters}, declarations)))) AS requirement
+          FROM dependent_repositories WHERE #{@conditions.join(' AND ')}
+        )
+        GROUP BY requirement
+        ORDER BY dependents_count DESC, requirement ASC
+        LIMIT 20
+      SQL
+    end
+    return [] if rows.empty?
+
+    contributors = rows.flat_map { |row| row.fetch("contributors") }
+    visible = Repository.visible_for_listing.where(id: contributors).pluck(:id).to_set
+    rows.filter_map do |row|
+      ids = row.fetch("contributors")
+      count = Integer(row.fetch("dependents_count"))
+      requirement = row.fetch("requirement")
+      next unless ids.any? { |id| visible.include?(Integer(id)) } ||
+                  (count > ids.size && visible_requirement?(requirement))
+
+      { requirement: requirement, dependents_count: count }
+    end
+  end
+
+  # Only needed when the entire sample is hidden and more contributors exist.
+  def visible_requirement?(requirement)
+    lookup = self.class.new(@params.fetch(:ecosystem), @params.fetch(:package),
+      **@declaration_params, requirements: [requirement], client: @client)
+    lookup.visible_page(Pagy::Countless.new(page: 1, limit: 1), sort: "id", order: "asc").any?
   end
 
   def integer_filter(value)

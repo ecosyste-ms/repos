@@ -31,6 +31,22 @@ class Api::V1::UsageController < Api::V1::ApplicationController
     fresh_when etag: [@usage, PackageUsage.read_generation], last_modified: (@usage.updated_at unless PackageUsage.read_generation), public: true
   end
 
+  def requirements
+    return filter_error(:bad_request, "Requirements require ClickHouse.") unless clickhouse_dependents?
+
+    verify_usage_exists! if params[:ecosystem] != params[:ecosystem].downcase
+    lookup = ClickhouseDependentRepositories.new(params[:ecosystem], params[:name],
+      client: ClickhouseClient.from_env(max_execution_time: 4), retry_deadline: ClickhouseDependentRepositories.retry_deadline,
+      kind: params[:kind].presence, file_kind: params[:file_kind].presence)
+    response.headers["CDN-Cache-Control"] = "max-age=300, must-revalidate"
+    render json: lookup.popular_requirements
+  rescue ClickhouseDependentRepositories::InvalidFilter
+    filter_error(:bad_request, "Invalid declaration filters.")
+  rescue ClickhouseClient::Error, Faraday::Error, JSON::ParserError, KeyError => error
+    Rails.error.report(error, handled: true)
+    filter_error(:service_unavailable, "Requirements are temporarily unavailable.")
+  end
+
   def dependent_repositories
     filters = params.slice(:kind, :file_kind, :language, :host_name)
     unless filters.values.all?(String)
@@ -41,6 +57,13 @@ class Api::V1::UsageController < Api::V1::ApplicationController
     end
 
     filters = filters.compact_blank
+    if params.key?(:requirements)
+      values = params[:requirements]
+      unless values.is_a?(Array) && values.size.between?(1, 20) && values.all?(String)
+        return filter_error(:bad_request, "Pass 1 to 20 requirement strings using requirements[].")
+      end
+      filters[:requirements] = values
+    end
     if clickhouse_dependents?
       load_clickhouse_dependents
     elsif filters.present?
@@ -109,14 +132,18 @@ class Api::V1::UsageController < Api::V1::ApplicationController
       retry_deadline: retry_deadline, after_id: params[:after_id].presence, min_stars: params[:min_stars].presence,
       fork: boolean.cast(params[:fork].presence), archived: boolean.cast(params[:archived].presence),
       starred: params[:starred].present?, language: params[:language]&.strip.presence, host_id: host_id,
-      kind: params[:kind].presence, file_kind: params[:file_kind].presence)
-    @repositories = if host && !host_id
+      kind: params[:kind].presence, file_kind: params[:file_kind].presence, requirements: params[:requirements])
+    repositories = if host && !host_id
+      lookup.check_declarations! if params[:requirements]
       page.finalize(0)
       []
     else
       lookup.visible_page(page, sort: params[:sort].presence || "id", order: params[:order].presence || "asc")
     end
-    verify_usage_exists! if @repositories.empty? && !mixed_case
+    if repositories.empty? && !mixed_case
+      verify_usage_exists! unless params[:requirements] && lookup.unfiltered.count.positive?
+    end
+    @repositories = repositories
     @pagy = page
   rescue ClickhouseDependentRepositories::InvalidFilter
     @invalid_filter = true
