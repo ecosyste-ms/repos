@@ -6,15 +6,12 @@
     <h1 class="mb-0">Repository importance</h1>
     <%= link_to "How the rankings work", "https://github.com/ecosyste-ms/repos/blob/main/docs/repository-importance.md" %>
   </div>
-  <p>A project can qualify as critical through package usage or distribution coverage even with few stars.</p>
+
   <% if @entries.any? %>
-    <p class="small text-muted mb-2">
-      Snapshot of <%= @observed_on %>. Lower percentages mean a higher rank. Stars measure attention.
-    </p>
     <table class="table table-hover align-middle">
       <thead>
         <tr>
-          <th scope="col" class="text-end">Position</th>
+          <th scope="col">#</th>
           <th scope="col">Repository</th>
           <th scope="col" class="text-end d-none d-md-table-cell">Attention</th>
           <th scope="col" class="text-end d-none d-md-table-cell">Package usage</th>
