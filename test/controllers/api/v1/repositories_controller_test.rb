@@ -33,6 +33,19 @@ class ApiV1RepositoriesControllerTest < ActionDispatch::IntegrationTest
     @sourcehut_repository = create(:sourcehut_repository, host: @sourcehut_host)
   end
 
+  test 'removed repositories stay out of listings and lookups by current or previous name' do
+    old_name = @repository.full_name
+    @repository.update!(full_name: 'testuser/renamed', status: 'Removed')
+    [old_name, @repository.full_name].each do |name|
+      get api_v1_host_repository_path(host_id: @host.name, id: name)
+      assert_response :not_found
+    end
+
+    get api_v1_host_repositories_path(host_id: @host.name)
+    assert_response :success
+    refute_includes response.parsed_body.pluck('full_name'), @repository.full_name
+  end
+
   test 'list repositories for a host' do
     get api_v1_host_repositories_path(host_id: @host.name)
     assert_response :success

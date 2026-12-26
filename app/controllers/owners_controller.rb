@@ -19,7 +19,7 @@ class OwnersController < ApplicationController
     @owner_record = @host.owners.find_by('lower(login) = ?', @owner.downcase)
     raise ActiveRecord::RecordNotFound if @owner_record&.hidden?
     fresh_when(@owner_record, public: true)
-    scope = @host.repositories.owner(@owner).includes(:host)
+    scope = @host.repositories.not_removed.owner(@owner).includes(:host)
 
     if params[:sort].present? || params[:order].present?
       scope = scope.order(*sanitize_orders(Repository.sortable_columns, model: Repository))
@@ -42,7 +42,7 @@ class OwnersController < ApplicationController
     @owner = parts[0]
     @subgroups = parts[1..-1]
 
-    @pagy, @repositories = pagy_countless(@host.repositories.subgroup(@owner, @subgroups.join('/')))
+    @pagy, @repositories = pagy_countless(@host.repositories.not_removed.subgroup(@owner, @subgroups.join('/')))
     raise ActiveRecord::RecordNotFound if @repositories.length.zero?
   end
 end

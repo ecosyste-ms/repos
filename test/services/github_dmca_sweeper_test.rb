@@ -19,7 +19,7 @@ class GithubDmcaSweeperTest < ActiveSupport::TestCase
   end
 
   test "removes only indexed repositories blocked for legal reasons" do
-    blocked = create(:repository, host: @host, full_name: "Blocked/Repo", owner: "Blocked")
+    blocked = create(:repository, status: "Removed", host: @host, full_name: "Blocked/Repo", owner: "Blocked")
     original = create(:repository, host: @host, full_name: "Original/Work", owner: "Original")
     create(:repository, host: @host, full_name: "Unrelated/Repo", owner: "Unrelated")
 

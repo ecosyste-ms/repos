@@ -49,10 +49,12 @@ class Repository < ApplicationRecord
   scope :with_metadata, -> { where("length(metadata::text) > 2") }
   scope :has_scorecard, -> { joins(:scorecard) }
 
+  scope :not_removed, -> { where("repositories.status IS DISTINCT FROM 'Removed'") }
+
   def self.visible_for_listing
     owner_sql = "coalesce(repositories.owner, split_part(repositories.full_name, '/', 1))"
     scope = joins(:host).where(private: false)
-      .where("repositories.status IS DISTINCT FROM 'Removed'")
+      .not_removed
       .where("repositories.full_name ~ '[^[:space:]]' AND #{owner_sql} ~ '[^[:space:]]'")
     blocked = blocked_topics
     scope = scope.where("NOT coalesce(repositories.topics && ARRAY[?]::varchar[], false)", blocked) if blocked.any?
@@ -232,6 +234,18 @@ class Repository < ApplicationRecord
 
   def project_name
     full_name.split("/")[1..-1].join("/")
+  end
+
+  def mark_removed
+    return if status == 'Removed'
+
+    update_column(:status, 'Removed')
+    UpdateRepositoryWorker.perform_in(1.day, id, true)
+  end
+
+  def assign_host_attributes(attributes)
+    self.status = nil if status == 'Removed'
+    assign_attributes(attributes)
   end
 
   def sync(force: false)
