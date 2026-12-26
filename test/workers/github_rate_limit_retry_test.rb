@@ -18,6 +18,14 @@ class GithubRateLimitRetryTest < ActiveSupport::TestCase
     assert_includes GithubRateLimitRetry::GITLAB_RETRY_AFTER...(GithubRateLimitRetry::GITLAB_RETRY_AFTER + GithubRateLimitRetry::JITTER), delay
   end
 
+  should 'delay a Codeberg 429 by retry_after plus jitter' do
+    exception = CodebergRateLimitUnavailable.new(50)
+
+    delay = SyncRepositoryWorker.sidekiq_retry_in_block.call(0, exception)
+
+    assert_includes 50...(50 + GithubRateLimitRetry::JITTER), delay
+  end
+
   should 'fall back to default backoff for other errors' do
     assert_nil SyncRepositoryWorker.sidekiq_retry_in_block.call(0, StandardError.new)
   end
