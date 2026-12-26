@@ -34,8 +34,11 @@ class Api::V1::UsageController < Api::V1::ApplicationController
   def requirements
     return filter_error(:bad_request, "Requirements require ClickHouse.") unless clickhouse_dependents?
 
+    verify_usage_exists! if params[:ecosystem] != params[:ecosystem].downcase
     lookup = ClickhouseDependentRepositories.new(params[:ecosystem], params[:name],
+      retry_deadline: ClickhouseDependentRepositories.retry_deadline,
       kind: params[:kind].presence, file_kind: params[:file_kind].presence)
+    response.headers["CDN-Cache-Control"] = "max-age=3600, must-revalidate"
     render json: lookup.popular_requirements
   rescue ClickhouseDependentRepositories::InvalidFilter
     filter_error(:bad_request, "Invalid declaration filters.")
@@ -130,15 +133,17 @@ class Api::V1::UsageController < Api::V1::ApplicationController
       fork: boolean.cast(params[:fork].presence), archived: boolean.cast(params[:archived].presence),
       starred: params[:starred].present?, language: params[:language]&.strip.presence, host_id: host_id,
       kind: params[:kind].presence, file_kind: params[:file_kind].presence, requirements: params[:requirements])
-    @repositories = if host && !host_id
+    repositories = if host && !host_id
+      lookup.check_declarations! if params[:requirements]
       page.finalize(0)
       []
     else
       lookup.visible_page(page, sort: params[:sort].presence || "id", order: params[:order].presence || "asc")
     end
-    if @repositories.empty? && !mixed_case
+    if repositories.empty? && !mixed_case
       verify_usage_exists! unless params[:requirements] && lookup.unfiltered.count.positive?
     end
+    @repositories = repositories
     @pagy = page
   rescue ClickhouseDependentRepositories::InvalidFilter
     @invalid_filter = true

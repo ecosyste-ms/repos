@@ -61,6 +61,7 @@ class ClickhouseUsageTest < ActionDispatch::IntegrationTest
     Rails.stubs(:cache).returns(ActiveSupport::Cache::MemoryStore.new)
     get @requirements_url
     assert_response :success
+    assert_equal "max-age=3600, must-revalidate", response.headers["CDN-Cache-Control"]
     assert_equal [["1.5", 2], ["2.0", 1], [">=1,<2", 1]], response.parsed_body.pluck("requirement", "dependents_count")
     get @requirements_url, params: { kind: "development", file_kind: "lockfile" }
     assert_equal [["1.5", 1]], response.parsed_body.pluck("requirement", "dependents_count")
@@ -77,11 +78,63 @@ class ClickhouseUsageTest < ActionDispatch::IntegrationTest
     assert_equal [], response.parsed_body
   end
 
+  test "successful empty summaries are cached" do
+    setup_declarations
+    Rails.stubs(:cache).returns(ActiveSupport::Cache::MemoryStore.new)
+    filters = { kind: "runtime", file_kind: "lockfile" }
+    get @requirements_url, params: filters
+    assert_equal [], response.parsed_body
+    @admin.post("", <<~SQL)
+      INSERT INTO #{@database}.dependent_repositories (id, ecosystem, package_name, dependency_flags, declarations)
+      VALUES (#{@repos.first.id}, 'pypi', 'torch', 64, [('new', 'lockfile', 'runtime')])
+    SQL
+    get @requirements_url, params: filters
+    assert_equal [], response.parsed_body
+  end
+
+  test "cached requirement text needs a visible contributor" do
+    setup_declarations
+    Rails.stubs(:cache).returns(ActiveSupport::Cache::MemoryStore.new)
+    get @requirements_url
+    assert_equal 3, response.parsed_body.size
+    create(:owner, host: @repos.first.host, login: "ORG", hidden: true)
+    Repository.stubs(:blocked_topics).returns(["blocked"])
+    @repos.last.update_column(:topics, ["blocked"])
+    get @requirements_url
+    assert_equal [{ "requirement" => "1.5", "dependents_count" => 2 }], response.parsed_body
+    get @requirements_url, params: { kind: "development" }
+    assert_equal [], response.parsed_body
+  end
+
+  test "a requirement can have a visible contributor beyond the sample" do
+    setup_declarations
+    @admin.post("", <<~SQL)
+      INSERT INTO #{@database}.dependent_repositories (id, ecosystem, package_name, dependency_flags, declarations)
+      SELECT number + 10000000, 'pypi', 'torch', 4, [('2.0', 'manifest', 'runtime')] FROM numbers(10)
+    SQL
+    get @requirements_url, params: { kind: "runtime" }
+    assert_equal ["2.0", 11], response.parsed_body.first.values_at("requirement", "dependents_count")
+    @repos.last.update_column(:private, true)
+    get @requirements_url, params: { kind: "runtime" }
+    refute_includes response.parsed_body.pluck("requirement"), "2.0"
+  end
+
+  test "a failed existence count cannot turn an empty filtered page into success" do
+    client = mock
+    ClickhouseClient.stubs(:from_env).returns(client)
+    client.expects(:query).with { |sql, _| sql.include?("SELECT id") }.returns([])
+    client.expects(:query).with { |sql, _| sql.include?("count()") }.raises(ClickhouseClient::Error)
+    get @url, params: { clickhouse: "true", requirements: ["missing"] }
+    assert_response :service_unavailable
+    assert_includes response.headers["Cache-Control"], "no-store"
+    assert_nil response.headers["CDN-Cache-Control"]
+  end
+
   test "scoped packages return the top twenty requirements without shadowing package paths" do
     setup_declarations
     @admin.post("", <<~SQL)
       INSERT INTO #{@database}.dependent_repositories (id, ecosystem, package_name, declarations)
-      SELECT number, 'npm', '@scope/ui', [(toString(number), 'manifest', 'runtime')] FROM numbers(25)
+      SELECT #{@repos.first.id}, 'npm', '@scope/ui', arrayMap(n -> (toString(n), 'manifest', 'runtime'), range(25))
     SQL
     get api_v1_usage_requirements_url("npm", "@scope/ui")
     assert_response :success
@@ -123,6 +176,8 @@ class ClickhouseUsageTest < ActionDispatch::IntegrationTest
     get @url, params: { requirements: ["1"] }
     assert_response :service_unavailable
     assert_includes response.headers["Cache-Control"], "no-store"
+    get @url, params: { requirements: ["1"], host_name: "unknown.example" }
+    assert_response :service_unavailable
     get api_v1_usage_requirements_url("pypi", "torch")
     assert_response :service_unavailable
     assert_includes response.headers["Cache-Control"], "no-store"
@@ -365,6 +420,8 @@ class ClickhouseUsageTest < ActionDispatch::IntegrationTest
 
   test "a differently cased ecosystem still requires an exact usage or dependency" do
     ClickhouseClient.expects(:from_env).never
+    get api_v1_usage_requirements_url("PyPI", "torch"), params: { clickhouse: "true" }
+    assert_response :not_found
     get api_v1_usage_dependent_repositories_url("PyPI", "torch"), params: { clickhouse: "true" }
     assert_response :not_found
     get api_v1_usage_dependent_repositories_url("PyPI", "torch"), params: { clickhouse: "true", kind: "runtime" }

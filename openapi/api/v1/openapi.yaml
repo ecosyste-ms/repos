@@ -374,7 +374,8 @@ paths:
       operationId: usagePackageRequirements
       description: |
         Counts each repository once per exact requirement string in the ClickHouse snapshot.
-        The repository list also checks current visibility, so it can return fewer repositories.
+        Of the top 20 strings, only those with a visible contributing repository appear.
+        Counts include all snapshot contributors, so the live repository list can be shorter.
         Missing and empty requirements are excluded. Ties sort by requirement text.
         Both optional filters apply to the same declaration. The response is empty if nothing matches.
       parameters:
@@ -423,6 +424,8 @@ paths:
                       format: int64
         400:
           description: Invalid declaration filters or ClickHouse disabled for this request
+        404:
+          description: No exact match for the supplied mixed-case ecosystem and package
         503:
           description: Declaration data temporarily unavailable
   /usage/{ecosystem}/{package}/dependent_repositories:

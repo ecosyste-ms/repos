@@ -17,7 +17,7 @@ class ClickhouseDependentRepositories
       @deadline = deadline
     end
 
-    def query(sql, bindings)
+    def query(sql, bindings = {})
       read(sql, bindings)
     rescue Faraday::TimeoutError
       raise if @retried
@@ -104,6 +104,10 @@ class ClickhouseDependentRepositories
     sql
   end
 
+  def check_declarations!
+    query("declarations", "LIMIT 0")
+  end
+
   def popular_requirements
     generation = @client.query(<<~SQL).first&.fetch("generation")
       SELECT uuid AS generation FROM system.tables
@@ -113,11 +117,11 @@ class ClickhouseDependentRepositories
 
     bindings = @params.merge(@declaration_params)
     key = Digest::SHA256.hexdigest(bindings.to_json)
-    Rails.cache.fetch(["popular-requirements", generation, key], expires_in: 1.hour, race_condition_ttl: 10.seconds, skip_nil: true) do
-      rows = @client.query(<<~SQL, bindings)
-        SELECT requirement, count() AS dependents_count
+    rows = Rails.cache.fetch(["popular-requirements", generation, key], expires_in: 1.hour, race_condition_ttl: 10.seconds) do
+      @client.query(<<~SQL, bindings)
+        SELECT requirement, count() AS dependents_count, groupArray(8)(id) AS contributors
         FROM (
-          SELECT arrayJoin(arrayDistinct(arrayMap(d -> d.requirements,
+          SELECT id, arrayJoin(arrayDistinct(arrayMap(d -> d.requirements,
             arrayFilter(d -> notEmpty(d.requirements)#{declaration_filters}, declarations)))) AS requirement
           FROM dependent_repositories WHERE #{@conditions.join(' AND ')}
         )
@@ -125,8 +129,27 @@ class ClickhouseDependentRepositories
         ORDER BY dependents_count DESC, requirement ASC
         LIMIT 20
       SQL
-      rows.presence&.map { |row| { requirement: row.fetch("requirement"), dependents_count: Integer(row.fetch("dependents_count")) } }
-    end || []
+    end
+    return [] if rows.empty?
+
+    contributors = rows.flat_map { |row| row.fetch("contributors") }
+    visible = Repository.visible_for_listing.where(id: contributors).pluck(:id).to_set
+    rows.filter_map do |row|
+      ids = row.fetch("contributors")
+      count = Integer(row.fetch("dependents_count"))
+      requirement = row.fetch("requirement")
+      next unless ids.any? { |id| visible.include?(Integer(id)) } ||
+                  (count > ids.size && visible_requirement?(requirement))
+
+      { requirement: requirement, dependents_count: count }
+    end
+  end
+
+  # Only needed when the entire sample is hidden and more contributors exist.
+  def visible_requirement?(requirement)
+    lookup = self.class.new(@params.fetch(:ecosystem), @params.fetch(:package),
+      **@declaration_params, requirements: [requirement], client: @client)
+    lookup.visible_page(Pagy::Countless.new(page: 1, limit: 1), sort: "id", order: "asc").any?
   end
 
   def integer_filter(value)
