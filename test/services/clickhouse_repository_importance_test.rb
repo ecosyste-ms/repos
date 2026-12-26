@@ -83,6 +83,32 @@ class ClickhouseRepositoryImportanceTest < ActiveSupport::TestCase
                    9 => { critical: false, tenths: 1 } }, labels)
   end
 
+  test "sync sweeps skip fresh repositories and keep critical work out of the weekly batch" do
+    publish(stage("1_build"))
+    SidekiqUniqueJobs.config.stubs(:lock_prefix).returns("important-sync:#{SecureRandom.uuid}")
+    SyncImportantRepositoryWorker.clear
+    keys = %w[critical interesting].map { |group| "repositories:importance_sync:#{group}" }
+    REDIS.del(*keys)
+    host = create(:github_host)
+    [1, 4, 5, 8, 9, 10].each do |id|
+      create(:repository, id: id, host: host, private: false, last_synced_at: 8.days.ago)
+    end
+    Repository.where(id: [1, 5]).update_all(last_synced_at: 1.hour.ago)
+    Repository.where(id: [4, 8]).update_all(last_synced_at: 2.days.ago)
+    stub_const(RepositoryImportance, :SYNC_BATCHES, { "critical" => 2, "interesting" => 2 }) do
+      2.times do
+        %w[critical interesting].each do |group|
+          RepositoryImportance.enqueue_sync_batch(group, client: @client, database: @database)
+        end
+      end
+    end
+    assert_equal [[8, "critical"], [9, "interesting"], [10, "critical"]], SyncImportantRepositoryWorker.jobs.pluck("args").sort
+    assert_equal ["0", "0"], REDIS.mget(*keys)
+  ensure
+    SyncImportantRepositoryWorker.clear
+    REDIS.del(*keys) if keys
+  end
+
   test "only one publisher can exchange the same validated generation" do
     first = stage("1_build")
     publish(first)
