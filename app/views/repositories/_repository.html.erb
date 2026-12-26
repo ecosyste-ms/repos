@@ -1,7 +1,8 @@
 <div class="card mb-3 repository d-flex" id="repository_<%= repository.id %>">
   <div class="card-body pb-1">
-    <div class="d-flex">
+    <div class="d-flex gap-3">
       <div class="flex-grow-1 ms-3 text-break">
+        <%= importance_labels(repository) %>
         <h5 class='card-title'>
           <%= link_to repository, host_repository_path(repository.host, repository) %>
           <% if repository.fork && repository.source_name %>

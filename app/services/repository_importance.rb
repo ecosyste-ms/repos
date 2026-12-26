@@ -11,6 +11,12 @@ class RepositoryImportance
     8 => "distribution_and_high_attention"
   }.freeze
 
+  BADGES = RepositoryBadges.new(Rails.root.join("data/importance/badges.bin"))
+
+  def self.labels(ids)
+    BADGES.labels(ids)
+  end
+
   def self.due_for_sync(group)
     Repository.visible_for_listing.where("repositories.last_synced_at IS NULL OR repositories.last_synced_at <= ?", SYNC_INTERVALS.fetch(group).ago)
   end

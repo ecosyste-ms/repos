@@ -163,6 +163,7 @@ SELECT rid AS repository_id, stars, forks, dependents, toFloat32(star_percent) A
        toUInt8(critical OR stars >= 11 OR high_attention OR usage_percent IS NOT NULL
                OR dependents >= 1000 OR families > 0) AS interesting,
        toUInt8((score_rank - 1) * 100 < population) AS top_one,
+       toUInt8(if(top_one, intDiv((score_rank - 1) * 1000, population) + 1, 0)) AS top_tenths,
        -- Average the first and last positions of each tie before combining ranks.
        if(isNotNull(attention_percent), 1. / (1000 + (rank() OVER attention_order + count() OVER attention_order) / 2), 0.)
        + if(isNotNull(package_percent), 1. / (1000 + (rank() OVER usage_order + count() OVER usage_order) / 2), 0.)

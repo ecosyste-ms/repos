@@ -71,6 +71,18 @@ class ClickhouseRepositoryImportanceTest < ActiveSupport::TestCase
     execute("SELECT uuid FROM system.tables WHERE database=currentDatabase() AND name='#{table}'").body.strip
   end
 
+  test "labels use the public population and preserve tied ranks" do
+    publish(stage("1_build"))
+    sql = Rails.root.join("lib/clickhouse/rebuild_importance/3_export_badges.sql").read
+    labels = Dir.mktmpdir do |dir|
+      path = File.join(dir, "badges.bin")
+      File.binwrite(path, execute(sql).body)
+      RepositoryBadges.new(path).labels([1, 5, 8, 9, 11])
+    end
+    assert_equal({ 5 => { critical: true, tenths: 0 }, 8 => { critical: true, tenths: 1 },
+                   9 => { critical: false, tenths: 1 } }, labels)
+  end
+
   test "sync sweeps skip fresh repositories and keep critical work out of the weekly batch" do
     publish(stage("1_build"))
     SidekiqUniqueJobs.config.stubs(:lock_prefix).returns("important-sync:#{SecureRandom.uuid}")
