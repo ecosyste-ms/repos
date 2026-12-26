@@ -1,6 +1,10 @@
 {
   "cron": [
     {
+      "command": "bundle exec rake repositories:sync_important",
+      "schedule": "2-59/5 * * * *"
+    },
+    {
       "command": "bundle exec rake repositories:sync_inactive",
       "schedule": "*/10 * * * *"
     },
