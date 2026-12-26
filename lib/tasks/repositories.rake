@@ -6,7 +6,7 @@ namespace :repositories do
     CronLock.acquire("repositories:sync_important", ttl: 10.minutes) do
       queue = Sidekiq::Queue.new('default')
       RepositoryImportance::SYNC_BATCHES.each_key do |group|
-        break if queue.size >= 10_000
+        break if queue.latency >= 10.minutes
         RepositoryImportance.enqueue_sync_batch(group)
       end
     end
