@@ -4,6 +4,7 @@ class Dependency < ApplicationRecord
 
   scope :ecosystem, ->(ecosystem) { where(ecosystem: ecosystem.downcase) }
   scope :kind, ->(kind) { where(kind: kind) }
+  scope :with_available_repository, -> { joins(:repository).merge(Repository.not_removed) }
   scope :active, -> { joins(:repository).where(repositories: {archived: false}) }
   scope :source, -> { joins(:repository).where(repositories: {fork: false}) }
   scope :direct, -> { where(direct: true) }

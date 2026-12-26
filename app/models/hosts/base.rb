@@ -172,24 +172,23 @@ module Hosts
         r = self.fetch_repository(repository_id_or_name(repository))
         return unless r.present?
         
-        # Detect garbage data from scrapers - bail if essential fields are missing/nil
-        essential_fields = [:full_name, :description, :created_at, :uuid, :id]
-        if essential_fields.all? { |field| r[field].blank? }
-          return
+        return if r[:created_at].blank? || r[:full_name].blank?
+        if repository.status == 'Removed' && repository.uuid.present?
+          return unless repository.uuid == (r[:uuid] || r[:id]).to_s
         end
         
-        return if r[:created_at].blank?
-        
-        repository.uuid = r[:id] unless repository.uuid.to_s == r[:id].to_s
         if repository.full_name&.downcase != r[:full_name]&.downcase
           clash = repository.host.repositories.find_by('lower(full_name) = ?', r[:full_name]&.downcase)
-          if clash && (!retrying_clash && !clash.host.host_instance.update_from_host(clash, nil, true) || clash.status == "Removed")
-            clash.destroy
+          if clash
+            return if retrying_clash
+            update_from_host(clash, nil, true)
+            return if clash.reload.full_name.casecmp?(r[:full_name])
           end
           repository.full_name = r[:full_name]
         end
         
-        repository.assign_attributes r
+        repository.uuid = r[:id] if r[:id].present?
+        repository.assign_host_attributes(r)
         repository.tags_count = repository.tags.count if repository.tags_count.nil?
         if repository.changed?
           repository.ping_packages_async
@@ -208,9 +207,9 @@ module Hosts
           repository.update_column(:last_synced_at, Time.now)
         end
         
-      rescue *Array(self.class.api_missing_error_class) => e
-        p e
-        repository.destroy
+      rescue *Array(self.class.api_missing_error_class)
+        repository.mark_removed
+        nil
       rescue *self.class::IGNORABLE_EXCEPTIONS => e
         p e
         nil

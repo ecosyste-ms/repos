@@ -30,7 +30,7 @@ class Api::V1::OwnersController < Api::V1::ApplicationController
 
     @owner = @host.owners.find_by!('lower(login) = ?', params[:id].downcase)
     raise ActiveRecord::RecordNotFound if @owner.hidden?
-    scope = @owner.repositories
+    scope = @owner.repositories.not_removed
     scope = scope.created_after(params[:created_after]) if params[:created_after].present?
     scope = scope.updated_after(params[:updated_after]) if params[:updated_after].present?
     scope = scope.forked(params[:fork]) if params[:fork].present?

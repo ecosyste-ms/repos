@@ -14,7 +14,7 @@ class HostsController < ApplicationController
       return
     end
 
-    scope = @host.repositories
+    scope = @host.repositories.not_removed
 
     if params[:sort].present?
       scope = scope.order(*sanitize_orders(Repository.host_sortable_columns, default: 'full_name'))

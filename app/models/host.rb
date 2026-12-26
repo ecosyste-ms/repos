@@ -74,11 +74,11 @@ class Host < ApplicationRecord
     host
   end
 
-  def find_repository(full_name, previous_names: true)
+  def find_repository(full_name, previous_names: true, include_removed: false)
     return nil if full_name.blank?
     repo = repositories.find_by('lower(full_name) = ?', full_name.downcase)
     repo ||= RepositoryPreviousName.find_by(host_id: id, full_name: full_name.downcase)&.repository if previous_names
-    repo
+    repo if include_removed || repo&.status != 'Removed'
   end
 
   def self.find_by_domain(domain)
@@ -166,7 +166,7 @@ class Host < ApplicationRecord
 
         repo.add_previous_name(full_name)
 
-        repo.assign_attributes(repo_hash)
+        repo.assign_host_attributes(repo_hash)
         repo_changed = repo.changed?
         repo.last_synced_at = Time.now
         if repo.pushed_at_changed?

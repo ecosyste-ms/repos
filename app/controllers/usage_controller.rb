@@ -34,7 +34,7 @@ class UsageController < ApplicationController
     return show_repositories if UsageListing.enabled?(@package_usage.ecosystem)
     raise ActiveRecord::RecordNotFound if @package_usage.new_record?
 
-    @scope = Dependency.where(ecosystem: @package_usage.ecosystem, package_name: @package_usage.name).includes(:manifest, {repository: :host})
+    @scope = Dependency.with_available_repository.where(ecosystem: @package_usage.ecosystem, package_name: @package_usage.name).includes(:manifest, {repository: :host})
     @pagy, @dependencies = pagy_countless(@scope, max_pages: MAX_PAGES)
     fresh_when @package_usage, public: true
     return if performed?
