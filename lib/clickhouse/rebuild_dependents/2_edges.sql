@@ -23,10 +23,13 @@ CREATE TABLE edges_building
 ENGINE = MergeTree ORDER BY (repository_id, ecosystem, package_name)
 SETTINGS max_bytes_to_merge_at_max_space_in_pool = 8589934592 AS
 SELECT m.repository_id, lowerUTF8(d.ecosystem) AS ecosystem, d.package_name,
-       bitShiftLeft(toUInt16(1), m.file_offset + d.kind_offset) AS flag
+       bitShiftLeft(toUInt16(1), m.file_offset + d.kind_offset) AS flag,
+       CAST((d.requirements, m.manifest_kind, d.dep_kind),
+            'Tuple(requirements Nullable(String), manifest_kind LowCardinality(Nullable(String)), kind LowCardinality(Nullable(String)))') AS declaration
 FROM (
     SELECT assumeNotNull(manifest_id) AS manifest_key, assumeNotNull(ecosystem) AS ecosystem,
            assumeNotNull(package_name) AS package_name,
+           requirements, toLowCardinality(kind) AS dep_kind,
            multiIf(kind = 'development', 1, kind = 'runtime', 2, empty(ifNull(kind, '')), 3, 0) AS kind_offset
     FROM dependencies FINAL
     WHERE _peerdb_is_deleted = 0 AND manifest_id IS NOT NULL
@@ -34,6 +37,7 @@ FROM (
 ) AS d
 INNER JOIN (
     SELECT id, assumeNotNull(repository_id) AS repository_id,
+           toLowCardinality(kind) AS manifest_kind,
            multiIf(kind = 'manifest', 0, kind = 'lockfile', 4, 8) AS file_offset
     FROM manifests FINAL
     WHERE _peerdb_is_deleted = 0 AND tag_id IS NULL AND repository_id IS NOT NULL

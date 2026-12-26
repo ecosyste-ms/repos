@@ -32,7 +32,7 @@ class ClickhouseDependentRepositoriesTest < ActiveSupport::TestCase
       ) ENGINE = ReplacingMergeTree(_peerdb_version) ORDER BY id;
       CREATE TABLE dependencies (
         id Int64, manifest_id Nullable(Int32), repository_id Nullable(Int32), ecosystem Nullable(String),
-        package_name Nullable(String), direct Nullable(Bool), kind Nullable(String),
+        package_name Nullable(String), direct Nullable(Bool), kind Nullable(String), requirements Nullable(String),
         _peerdb_is_deleted UInt8, _peerdb_version UInt64
       ) ENGINE = ReplacingMergeTree(_peerdb_version) ORDER BY id
     SQL
@@ -236,6 +236,44 @@ class ClickhouseDependentRepositoriesTest < ActiveSupport::TestCase
     assert_equal [2], dependents(min_stars: 10).ids
     assert_equal [1, 2, 3], dependents.ids(sort: "id; SELECT 1")
     assert_equal [1, 2, 3], dependents.ids(sort: "full_name", order: "asc; SELECT 1")
+  end
+
+  test "publish each declaration with its own requirement and kinds on one repository row" do
+    execute(<<~SQL)
+      INSERT INTO manifests (id, repository_id, kind) VALUES
+        (30, 1, 'manifest'), (31, 1, 'lockfile'), (32, 1, NULL);
+      INSERT INTO dependencies (id, manifest_id, ecosystem, package_name, requirements, kind) VALUES
+        (30, 30, 'npm', 'react', '^16.13.1', 'runtime'),
+        (31, 31, 'npm', 'react', '16.13.1', 'development'),
+        (32, 30, 'npm', 'react', '^16.13.1', 'runtime'),
+        (33, 32, 'npm', 'react', NULL, NULL),
+        (34, 30, 'npm', 'react', '', 'peer')
+    SQL
+    rebuild
+    result = @client.query(<<~SQL)
+      SELECT id, length(declarations) AS entries,
+             arrayExists(d -> d.requirements = '16.13.1' AND d.manifest_kind = 'manifest', declarations) AS crossed
+      FROM dependent_repositories WHERE ecosystem = 'npm' AND package_name = 'react'
+    SQL
+    assert_equal [[1, 5, 0]], result.pluck("id", "entries", "crossed")
+
+    rows = @client.query(<<~SQL)
+      SELECT d.requirements AS requirement, d.manifest_kind AS source, d.kind AS kind
+      FROM dependent_repositories ARRAY JOIN declarations AS d
+      WHERE ecosystem = 'npm' AND package_name = 'react'
+    SQL
+    expected = [
+      ["^16.13.1", "manifest", "runtime"], ["^16.13.1", "manifest", "runtime"],
+      ["16.13.1", "lockfile", "development"], [nil, nil, nil], ["", "manifest", "peer"]
+    ]
+    assert_equal expected.tally, rows.pluck("requirement", "source", "kind").tally
+
+    column = @client.query(<<~SQL).sole
+      SELECT type, compression_codec FROM system.columns
+      WHERE database = currentDatabase() AND table = 'dependent_repositories' AND name = 'declarations'
+    SQL
+    type = "Array(Tuple(requirements Nullable(String), manifest_kind LowCardinality(Nullable(String)), kind LowCardinality(Nullable(String))))"
+    assert_equal [type, "CODEC(ZSTD(3))"], column.values_at("type", "compression_codec")
   end
 
   test "host and declaration filters match the same observation across rebuilds" do
