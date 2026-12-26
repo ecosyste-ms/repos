@@ -27,6 +27,7 @@ gem 'faraday-net_http_persistent'
 gem "nokogiri"
 gem "oj"
 gem "redis"
+gem "dalli", require: false
 gem "sidekiq"
 gem 'sidekiq-unique-jobs'
 gem "pagy", "~> 9.4.0"

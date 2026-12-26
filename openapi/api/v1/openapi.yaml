@@ -377,7 +377,7 @@ paths:
         Of the top 20 strings, only those with a visible contributing repository appear.
         Counts include all snapshot contributors, so the live repository list can be shorter.
         Missing and empty requirements are excluded. Ties sort by requirement text.
-        Both optional filters apply to the same declaration. The response is empty if nothing matches.
+        Both optional filters apply to the same declaration. An unknown package in a lowercase ecosystem returns an empty array.
       parameters:
         - name: ecosystem
           in: path
@@ -424,15 +424,26 @@ paths:
                       format: int64
         400:
           description: Invalid declaration filters or ClickHouse disabled for this request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UsageFilterError'
         404:
           description: No exact match for the supplied mixed-case ecosystem and package
         503:
           description: Declaration data temporarily unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UsageFilterError'
   /usage/{ecosystem}/{package}/dependent_repositories:
     get:
       summary: "Get dependent repositories for a package"
       operationId: "usagePackageDependentRepositories"
-      description: "The kind, file_kind, language and host_name filters require ClickHouse. Blank values for these filters are ignored. If you specify both kind and file_kind, the same dependency declaration must match both."
+      description: |
+        The kind, file_kind, language, host_name and requirements[] filters require ClickHouse.
+        Blank kind, file_kind, language and host_name values are ignored.
+        All supplied declaration filters must match the same dependency declaration.
       parameters:
         - name: 'requirements[]'
           in: query

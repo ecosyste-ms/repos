@@ -36,9 +36,9 @@ class Api::V1::UsageController < Api::V1::ApplicationController
 
     verify_usage_exists! if params[:ecosystem] != params[:ecosystem].downcase
     lookup = ClickhouseDependentRepositories.new(params[:ecosystem], params[:name],
-      retry_deadline: ClickhouseDependentRepositories.retry_deadline,
+      client: ClickhouseClient.from_env(max_execution_time: 4), retry_deadline: ClickhouseDependentRepositories.retry_deadline,
       kind: params[:kind].presence, file_kind: params[:file_kind].presence)
-    response.headers["CDN-Cache-Control"] = "max-age=3600, must-revalidate"
+    response.headers["CDN-Cache-Control"] = "max-age=300, must-revalidate"
     render json: lookup.popular_requirements
   rescue ClickhouseDependentRepositories::InvalidFilter
     filter_error(:bad_request, "Invalid declaration filters.")

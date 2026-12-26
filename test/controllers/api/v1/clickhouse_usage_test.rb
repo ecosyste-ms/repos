@@ -42,7 +42,7 @@ class ClickhouseUsageTest < ActionDispatch::IntegrationTest
     table = "#{@database}.dependent_repositories"
     @admin.post("", "TRUNCATE TABLE #{table}")
     @admin.post("", <<~SQL)
-      ALTER TABLE #{table} ADD COLUMN dependency_flags UInt16,
+      ALTER TABLE #{table} ADD COLUMN language String DEFAULT 'Ruby', ADD COLUMN dependency_flags UInt16,
         ADD COLUMN declarations Array(Tuple(requirements Nullable(String),
           manifest_kind LowCardinality(Nullable(String)), kind LowCardinality(Nullable(String))))
     SQL
@@ -61,7 +61,7 @@ class ClickhouseUsageTest < ActionDispatch::IntegrationTest
     Rails.stubs(:cache).returns(ActiveSupport::Cache::MemoryStore.new)
     get @requirements_url
     assert_response :success
-    assert_equal "max-age=3600, must-revalidate", response.headers["CDN-Cache-Control"]
+    assert_equal "max-age=300, must-revalidate", response.headers["CDN-Cache-Control"]
     assert_equal [["1.5", 2], ["2.0", 1], [">=1,<2", 1]], response.parsed_body.pluck("requirement", "dependents_count")
     get @requirements_url, params: { kind: "development", file_kind: "lockfile" }
     assert_equal [["1.5", 1]], response.parsed_body.pluck("requirement", "dependents_count")
@@ -106,17 +106,60 @@ class ClickhouseUsageTest < ActionDispatch::IntegrationTest
     assert_equal [], response.parsed_body
   end
 
-  test "a requirement can have a visible contributor beyond the sample" do
+  test "a visible contributor outside the cached sample keeps the requirement visible" do
     setup_declarations
+    Rails.stubs(:cache).returns(ActiveSupport::Cache::MemoryStore.new)
+    ids = create_list(:repository, 8, private: true).map(&:id) << @repos.last.id
     @admin.post("", <<~SQL)
       INSERT INTO #{@database}.dependent_repositories (id, ecosystem, package_name, dependency_flags, declarations)
-      SELECT number + 10000000, 'pypi', 'torch', 4, [('2.0', 'manifest', 'runtime')] FROM numbers(10)
+      SELECT arrayJoin([#{ids.first(8).join(",")}]), 'pypi', 'torch', 4, [('2.0', 'manifest', 'runtime')]
     SQL
-    get @requirements_url, params: { kind: "runtime" }
-    assert_equal ["2.0", 11], response.parsed_body.first.values_at("requirement", "dependents_count")
-    @repos.last.update_column(:private, true)
+
+    # Each of nine contributors takes a turn as the only visible one in a fixed sample of eight.
+    ids.each do |id|
+      Repository.where(id: ids).update_all(private: true)
+      Repository.where(id: id).update_all(private: false)
+      get @requirements_url, params: { kind: "runtime" }
+      assert_equal ["2.0", 9], response.parsed_body.first.values_at("requirement", "dependents_count")
+    end
+    Repository.where(id: ids).update_all(private: true)
     get @requirements_url, params: { kind: "runtime" }
     refute_includes response.parsed_body.pluck("requirement"), "2.0"
+  end
+
+  test "a failed summary is retried on the next request" do
+    setup_declarations
+    Rails.stubs(:cache).returns(ActiveSupport::Cache::MemoryStore.new)
+    table = "#{@database}.dependent_repositories"
+    @admin.post("", "ALTER TABLE #{table} RENAME COLUMN declarations TO unavailable")
+    get @requirements_url
+    assert_response :service_unavailable
+    assert_includes response.headers["Cache-Control"], "no-store"
+    @admin.post("", "ALTER TABLE #{table} RENAME COLUMN unavailable TO declarations")
+    get @requirements_url
+    assert_response :success
+    assert_equal 3, response.parsed_body.size
+  end
+
+  test "exact filters preserve backslashes, tabs and Unicode at the twenty value limit" do
+    setup_declarations
+    requirement = "file:..\\café\t1"
+    @admin.post("", <<~SQL)
+      INSERT INTO #{@database}.dependent_repositories (id, ecosystem, package_name, dependency_flags, declarations)
+      SELECT #{@repos.first.id}, 'npm', 'escaped', 4, [(unhex('#{requirement.unpack1("H*")}'), 'manifest', 'runtime')]
+    SQL
+    values = Array.new(18, "other") + [requirement, requirement]
+    get api_v1_usage_dependent_repositories_url("npm", "escaped"), params: { requirements: values }
+    assert_response :success
+    assert_equal [@repos.first.id], response.parsed_body.pluck("id")
+  end
+
+  test "requirement filters combine with repository filters and sorting" do
+    setup_declarations
+    get @url, params: { requirements: ["1.5", "2.0"], language: "ruby", fork: "false", sort: "id", order: "desc" }
+    assert_equal @repos.map(&:id).sort.reverse, response.parsed_body.pluck("id")
+    get @url, params: { requirements: ["1.5"], fork: "true" }
+    assert_equal [], response.parsed_body
   end
 
   test "a failed existence count cannot turn an empty filtered page into success" do
