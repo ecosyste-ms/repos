@@ -2,6 +2,8 @@ class GitlabRateLimit
   WINDOW = 10
   LIMIT = 50
   DEFAULT_DELAY = 60
+  MAX_DELAY = 24.hours.to_i
+  JITTER = 5.minutes.to_i
 
   class Deferred < StandardError
     attr_reader :retry_after
@@ -52,7 +54,7 @@ class GitlabRateLimit
 
   def retry_after(value)
     seconds = value.match?(/\A\d+\z/) ? value.to_i : (Time.httpdate(value) - Time.current).ceil
-    seconds.positive? ? seconds : DEFAULT_DELAY
+    seconds.positive? ? [seconds, MAX_DELAY].min : DEFAULT_DELAY
   rescue ArgumentError
     DEFAULT_DELAY
   end

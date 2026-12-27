@@ -1,3 +1,5 @@
+require_relative '../../lib/gitlab_deferral'
+
 SidekiqUniqueJobs.configure do |config|
   config.reaper          = :ruby
   config.reaper_count    = 2_000
@@ -16,6 +18,7 @@ Sidekiq.configure_server do |config|
   end
 
   config.server_middleware do |chain|
+    chain.add GitlabDeferral
     chain.add SidekiqUniqueJobs::Middleware::Server
   end
 

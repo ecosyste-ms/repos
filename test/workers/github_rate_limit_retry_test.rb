@@ -10,12 +10,13 @@ class GithubRateLimitRetryTest < ActiveSupport::TestCase
   end
 
   should 'fall back to a minute plus jitter without a GitLab Retry-After' do
+    REDIS.del("gitlab_rate_limit:test:gitlab.com", "gitlab_rate_limit:test:gitlab.com:requests")
     stub_request(:get, 'https://gitlab.com/api/v4/users/1').to_return(status: 429, body: '{"message":"Retry later"}')
     exception = assert_raises(Gitlab::Error::TooManyRequests) { Gitlab.client(endpoint: 'https://gitlab.com/api/v4', private_token: 'test-token').user(1) }
 
     delay = SyncOwnerWorker.sidekiq_retry_in_block.call(0, exception)
 
-    assert_includes 60...(60 + GithubRateLimitRetry::GITLAB_JITTER), delay
+    assert_includes 60...(60 + GitlabRateLimit::JITTER), delay
   ensure
     REDIS.del("gitlab_rate_limit:test:gitlab.com", "gitlab_rate_limit:test:gitlab.com:requests")
   end

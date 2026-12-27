@@ -1,6 +1,11 @@
 require "test_helper"
 
 class Hosts::GitlabTest < ActiveSupport::TestCase
+  setup do
+    REDIS.del("gitlab_rate_limit:test:gitlab.com", "gitlab_rate_limit:test:gitlab.com:requests",
+              "gitlab_rate_limit:test:gitlab.example.org")
+  end
+
   context 'anonymous first requests' do
     setup do
       @host = create(:host, name: 'gitlab.com', url: 'https://gitlab.com', kind: 'gitlab')
@@ -172,7 +177,6 @@ class Hosts::GitlabTest < ActiveSupport::TestCase
       repo = create(:repository, host: @host, private: false, last_synced_at: 2.weeks.ago)
       deferred = assert_raises(GitlabRateLimit::Deferred) { SyncInactiveRepositoryWorker.new.perform(repo.id) }
       assert_in_delta 3600, deferred.retry_after, 2
-      assert_operator SyncInactiveRepositoryWorker.sidekiq_retry_in_block.call(0, deferred), :>=, deferred.retry_after
       assert_raises(GitlabRateLimit::Deferred) { SyncImportantRepositoryWorker.new.perform(repo.id, 'critical') }
       assert_operator repo.reload.last_synced_at, :<, 1.week.ago
 
@@ -180,7 +184,6 @@ class Hosts::GitlabTest < ActiveSupport::TestCase
     end
 
     should 'share the GitLab.com budget across anonymous and token clients' do
-      REDIS.del("gitlab_rate_limit:test:gitlab.com:requests")
       url = 'https://gitlab.com/api/v4/projects/123?license=true'
       stub_request(:get, url).to_return(status: 404, body: '{}')
       client = Hosts::Gitlab::GitlabAnonClient.new(endpoint: 'https://gitlab.com/api/v4')
@@ -188,6 +191,24 @@ class Hosts::GitlabTest < ActiveSupport::TestCase
       assert_raises(GitlabRateLimit::Deferred) { @host.host_instance.fetch_repository(123) }
       assert_requested :get, url, times: GitlabRateLimit::LIMIT
       assert_includes 0..GitlabRateLimit::WINDOW, REDIS.ttl("gitlab_rate_limit:test:gitlab.com:requests")
+      REDIS.del("gitlab_rate_limit:test:gitlab.com:requests")
+      assert_nil client.project(123, license: true)
+      assert_requested :get, url, times: GitlabRateLimit::LIMIT + 1
+    end
+
+    should 'cap oversized retry delays before writing to Redis' do
+      stub_request(:get, @users_url).to_return(status: 429, headers: { 'Retry-After' => '99999999999999999999' })
+      error = assert_raises(GitlabRateLimit::TooManyRequests) { SyncOwnerWorker.new.perform(@host.id, 'someone') }
+      assert_equal 86400, error.retry_after
+      assert_in_delta 86400, REDIS.ttl("gitlab_rate_limit:test:gitlab.com"), 2
+    end
+
+    should 'leave self-hosted instances outside the GitLab.com request budget' do
+      client = Hosts::Gitlab::GitlabAnonClient.new(endpoint: 'https://gitlab.example.org/api/v4')
+      url = 'https://gitlab.example.org/api/v4/projects/123?license=true'
+      stub_request(:get, url).to_return(status: 404, body: '{}')
+      (GitlabRateLimit::LIMIT + 1).times { client.project(123, license: true) }
+      assert_requested :get, url, times: GitlabRateLimit::LIMIT + 1
     end
 
     should 'keep a longer cooldown when an earlier request finishes late' do

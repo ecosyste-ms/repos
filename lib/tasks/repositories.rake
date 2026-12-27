@@ -26,6 +26,8 @@ namespace :repositories do
     CronLock.acquire("repositories:sync_recently_active", ttl: 30.minutes) do
       Host.order("RANDOM()").each do |host|
         host.sync_recently_changed_repos_async
+      rescue GitlabRateLimit::Deferred, GitlabRateLimit::TooManyRequests
+        next
       end
     end
   end
@@ -64,6 +66,8 @@ namespace :repositories do
     CronLock.acquire("repositories:crawl", ttl: 10.minutes) do
       Host.order("RANDOM()").each do |host|
         host.crawl_repositories_async
+      rescue GitlabRateLimit::Deferred, GitlabRateLimit::TooManyRequests
+        next
       end
     end
   end
