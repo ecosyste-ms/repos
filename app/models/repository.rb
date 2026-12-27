@@ -645,7 +645,7 @@ class Repository < ApplicationRecord
   end
 
   def ping_packages
-    ecosystem_connection(PACKAGES_DOMAIN).get("/api/v1/packages/ping?repository_url=#{html_url}")
+    ecosystem_connection(PACKAGES_DOMAIN).get('/api/v1/packages/ping', repository_url: html_url, repository_id: id)
   end
 
   def commits_url

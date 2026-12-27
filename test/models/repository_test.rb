@@ -1,6 +1,16 @@
 require "test_helper"
 
 class RepositoryTest < ActiveSupport::TestCase
+  test 'package pings include the repository ID and URL' do
+    repo = create(:github_repository)
+    ping = stub_request(:get, "#{PACKAGES_DOMAIN}/api/v1/packages/ping")
+      .with(query: { repository_url: repo.html_url, repository_id: repo.id.to_s })
+
+    PingPackagesWorker.new.perform(repo.id)
+
+    assert_requested ping, times: 1
+  end
+
   context 'associations' do
     should belong_to(:host)
     should have_many(:manifests)
