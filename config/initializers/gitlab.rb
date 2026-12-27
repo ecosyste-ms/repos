@@ -23,7 +23,9 @@ module GitlabRequestFixes
   # gitlab-faraday passes paths like "/users", which Faraday resolves against the host root
   # and drops the endpoint's /api/v4
   def make_request(method, path, params)
-    super(method, path.start_with?('/') ? "#{endpoint}#{path}" : path, params)
+    GitlabRateLimit.new(endpoint).request do
+      super(method, path.start_with?('/') ? "#{endpoint}#{path}" : path, params)
+    end
   end
 end
 

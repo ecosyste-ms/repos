@@ -1,0 +1,42 @@
+require 'test_helper'
+
+class GitlabDeferralTest < ActiveSupport::TestCase
+  setup do
+    SidekiqUniqueJobs.config.stubs(:lock_prefix).returns("deferral:#{SecureRandom.uuid}")
+    SyncInactiveRepositoryWorker.clear
+    Sidekiq::Testing.server_middleware do |chain|
+      chain.add GitlabDeferral
+      chain.add SidekiqUniqueJobs::Middleware::Server
+    end
+  end
+
+  teardown do
+    Sidekiq::Testing.server_middleware do |chain|
+      chain.remove GitlabDeferral
+      chain.remove SidekiqUniqueJobs::Middleware::Server
+    end
+    SyncInactiveRepositoryWorker.clear
+  end
+
+  test 'a local pause preserves the job and its lock without spending retries' do
+    repo = create(:repository, host: create(:gitlab_host), last_synced_at: 2.weeks.ago)
+    worker = SyncInactiveRepositoryWorker
+    jid = worker.perform_async(repo.id)
+    worker.jobs.sole['retry_count'] = 24
+    Hosts::Gitlab.any_instance.expects(:update_from_host).raises(GitlabRateLimit::Deferred.new('gitlab.com', 3600))
+    started = Time.now.to_f
+    worker.perform_one
+
+    scheduled = worker.jobs.sole
+    assert_equal jid, scheduled['jid']
+    assert_equal 24, scheduled['retry_count']
+    assert_equal [repo.id], scheduled['args']
+    assert_operator scheduled.fetch('at'), :>=, started + 3600
+    assert_not worker.perform_async(repo.id)
+
+    Hosts::Gitlab.any_instance.expects(:update_from_host).once
+    worker.perform_one
+    assert_empty worker.jobs
+    assert worker.perform_async(repo.id)
+  end
+end

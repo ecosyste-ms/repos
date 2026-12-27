@@ -1,6 +1,11 @@
 require "test_helper"
 
 class Hosts::GitlabTest < ActiveSupport::TestCase
+  setup do
+    REDIS.del("gitlab_rate_limit:test:gitlab.com", "gitlab_rate_limit:test:gitlab.com:requests",
+              "gitlab_rate_limit:test:gitlab.example.org")
+  end
+
   context 'anonymous first requests' do
     setup do
       @host = create(:host, name: 'gitlab.com', url: 'https://gitlab.com', kind: 'gitlab')
@@ -151,6 +156,11 @@ class Hosts::GitlabTest < ActiveSupport::TestCase
   end
 
   context 'rate limiting' do
+    teardown do
+      REDIS.del("gitlab_rate_limit:test:gitlab.com", "gitlab_rate_limit:test:gitlab.com:requests",
+                "gitlab_rate_limit:test:gitlab.example.org")
+    end
+
     setup do
       @host = create(:host, name: 'gitlab.com', url: 'https://gitlab.com', kind: 'gitlab')
       Hosts::Gitlab.any_instance.stubs(:api_token).returns('test-token')
@@ -161,9 +171,67 @@ class Hosts::GitlabTest < ActiveSupport::TestCase
     should 'raise a 429 from an owner sync without sleeping in the worker thread' do
       Gitlab::Request.any_instance.expects(:sleep).never
 
-      assert_raises(Gitlab::Error::TooManyRequests) { SyncOwnerWorker.new.perform(@host.id, 'someone') }
+      error = assert_raises(Gitlab::Error::TooManyRequests) { SyncOwnerWorker.new.perform(@host.id, 'someone') }
+      assert_operator SyncOwnerWorker.sidekiq_retry_in_block.call(0, error), :>=, 3600
+
+      repo = create(:repository, host: @host, private: false, last_synced_at: 2.weeks.ago)
+      deferred = assert_raises(GitlabRateLimit::Deferred) { SyncInactiveRepositoryWorker.new.perform(repo.id) }
+      assert_in_delta 3600, deferred.retry_after, 2
+      assert_raises(GitlabRateLimit::Deferred) { SyncImportantRepositoryWorker.new.perform(repo.id, 'critical') }
+      assert_operator repo.reload.last_synced_at, :<, 1.week.ago
 
       assert_requested :get, @users_url, times: 1
+    end
+
+    should 'share the GitLab.com budget across anonymous and token clients' do
+      url = 'https://gitlab.com/api/v4/projects/123?license=true'
+      stub_request(:get, url).to_return(status: 404, body: '{}')
+      client = Hosts::Gitlab::GitlabAnonClient.new(endpoint: 'https://gitlab.com/api/v4')
+      GitlabRateLimit::LIMIT.times { client.project(123, license: true) }
+      assert_raises(GitlabRateLimit::Deferred) { @host.host_instance.fetch_repository(123) }
+      assert_requested :get, url, times: GitlabRateLimit::LIMIT
+      assert_includes 0..GitlabRateLimit::WINDOW, REDIS.ttl("gitlab_rate_limit:test:gitlab.com:requests")
+      REDIS.del("gitlab_rate_limit:test:gitlab.com:requests")
+      assert_nil client.project(123, license: true)
+      assert_requested :get, url, times: GitlabRateLimit::LIMIT + 1
+    end
+
+    should 'cap oversized retry delays before writing to Redis' do
+      stub_request(:get, @users_url).to_return(status: 429, headers: { 'Retry-After' => '99999999999999999999' })
+      error = assert_raises(GitlabRateLimit::TooManyRequests) { SyncOwnerWorker.new.perform(@host.id, 'someone') }
+      assert_equal 86400, error.retry_after
+      assert_in_delta 86400, REDIS.ttl("gitlab_rate_limit:test:gitlab.com"), 2
+    end
+
+    should 'leave self-hosted instances outside the GitLab.com request budget' do
+      client = Hosts::Gitlab::GitlabAnonClient.new(endpoint: 'https://gitlab.example.org/api/v4')
+      url = 'https://gitlab.example.org/api/v4/projects/123?license=true'
+      stub_request(:get, url).to_return(status: 404, body: '{}')
+      (GitlabRateLimit::LIMIT + 1).times { client.project(123, license: true) }
+      assert_requested :get, url, times: GitlabRateLimit::LIMIT + 1
+    end
+
+    should 'keep a longer cooldown when an earlier request finishes late' do
+      client = @host.host_instance.api_client
+      stub_request(:get, 'https://gitlab.com/api/v4/projects/123?license=true').to_return do
+        assert_raises(Gitlab::Error::TooManyRequests) { SyncOwnerWorker.new.perform(@host.id, 'someone') }
+        { status: 429, headers: { 'Retry-After' => '60' }, body: '{}' }
+      end
+      error = assert_raises(Gitlab::Error::TooManyRequests) { client.project(123, license: true) }
+      assert_in_delta 3600, error.retry_after, 2
+      assert_in_delta 3600, REDIS.ttl("gitlab_rate_limit:test:gitlab.com"), 2
+    end
+
+    should 'honour an anonymous 429 with an HTTP date without blocking other hosts' do
+      client = Hosts::Gitlab::GitlabAnonClient.new(endpoint: 'https://gitlab.example.org/api/v4')
+      url = 'https://gitlab.example.org/api/v4/projects/123?license=true'
+      stub_request(:get, url).to_return(status: 429, headers: { 'Retry-After' => 5.minutes.from_now.httpdate })
+      error = assert_raises(Gitlab::Error::TooManyRequests) { client.project(123, license: true) }
+      assert_in_delta 300, error.retry_after, 2
+      assert_raises(GitlabRateLimit::Deferred) { client.project(123, license: true) }
+      stub_request(:get, 'https://gitlab.com/api/v4/projects/123?license=true').to_return(status: 404, body: '{}')
+      assert_raises(Gitlab::Error::NotFound) { @host.host_instance.fetch_repository(123) }
+      assert_requested :get, url, times: 1
     end
   end
 
