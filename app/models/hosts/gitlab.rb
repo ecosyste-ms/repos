@@ -16,7 +16,7 @@ module Hosts
       end
 
       def get_json(url, **options)
-        response = faraday_client.get(url)
+        response = GitlabRateLimit.new(@endpoint).request { faraday_client.get(url) }
         return nil unless response.success?
         JSON.parse(response.body, **options)
       end

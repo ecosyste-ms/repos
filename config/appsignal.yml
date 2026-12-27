@@ -23,6 +23,8 @@ production:
     - Errno::ENETUNREACH
     - ActionDispatch::RemoteIp::IpSpoofAttackError
     - Gitlab::Error::TooManyRequests
+    - GitlabRateLimit::TooManyRequests
+    - GitlabRateLimit::Deferred
     - Gitlab::Error::ServiceUnavailable
     - Faraday::FollowRedirects::RedirectLimitReached
     - Octokit::Unauthorized
