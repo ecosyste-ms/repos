@@ -9,6 +9,31 @@ class Manifest < ApplicationRecord
   scope :ecosystem, ->(ecosystem) { where('lower(manifests.ecosystem) = ?', ecosystem.try(:downcase)) }
   scope :kind, ->(kind) { where(kind: kind) }
 
+  def sync_dependencies(entries, source_repository_id)
+    direct = kind == 'manifest'
+    rows = entries.compact.filter_map do |dep|
+      name = Dependency.package_name_for_import(dep[:name])
+      [name, dep[:requirement], dep[:type], direct] if name
+    end.to_set
+
+    existing = dependencies.pluck(:package_name, :requirements, :kind, :direct)
+    return false if existing.to_set == rows
+
+    now = Time.current
+    records = rows.map do |name, requirement, type, direct_dependency|
+      {
+        manifest_id: id, repository_id: source_repository_id, ecosystem: ecosystem,
+        package_name: name, requirements: requirement, kind: type, direct: direct_dependency,
+        created_at: now, updated_at: now
+      }
+    end
+    transaction do
+      Dependency.where(manifest_id: id).delete_all
+      Dependency.insert_all(records) if records.any?
+    end
+    true
+  end
+
   def repository_link
     if repository.present?
       repository.blob_url + filepath

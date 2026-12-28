@@ -174,34 +174,7 @@ class Tag < ApplicationRecord
 
     manifest ||= manifests.create(args)
     return if m[:dependencies].nil?
-    dependencies = m[:dependencies].compact.map(&:with_indifferent_access).uniq{|dep| [dep[:name].try(:strip), dep[:requirement], dep[:type]]}
-
-    deps = dependencies.map do |dep|
-      ecosystem = manifest.ecosystem
-      next unless dep.is_a?(Hash)
-      name = Dependency.package_name_for_import(dep[:name])
-      next unless name
-      {
-        manifest_id: manifest.id,
-        package_name: name,
-        ecosystem: ecosystem,
-        requirements: dep[:requirement],
-        kind: dep[:type],
-        repository_id: repository_id,
-        direct: manifest.kind == 'manifest',
-        created_at: Time.now,
-        updated_at: Time.now
-      }
-    end.compact
-
-    columns = [:package_name, :requirements, :kind, :direct]
-    existing = Dependency.where(manifest_id: manifest.id).pluck(*columns)
-    return if existing.to_set == deps.map { |dep| dep.values_at(*columns) }.to_set
-
-    transaction do
-      Dependency.where(manifest_id: manifest.id).delete_all
-      Dependency.insert_all(deps) if deps.any?
-    end
+    manifest.sync_dependencies(m[:dependencies], repository_id)
   end
 
   def delete_old_manifests(new_manifests)
