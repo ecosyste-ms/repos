@@ -32,7 +32,16 @@ class Owner < ApplicationRecord
   end
   
   def self.sync_least_recently_synced
-    Owner.order('last_synced_at asc nulls first').includes(:host).limit(2500).each(&:sync_async)
+    owners = order('last_synced_at asc nulls first').limit(2500).pluck(:host_id, :login)
+    return if owners.empty?
+
+    start = Time.now.to_f
+    interval = 10.minutes.to_f / owners.size
+    Sidekiq::Client.push_bulk(
+      'class' => SyncOwnerWorker,
+      'args' => owners,
+      'at' => owners.each_index.map { |i| start + i * interval }
+    )
   end
 
   def self.backfill_funding(host)
