@@ -8,12 +8,7 @@ class PingWorker
     return unless host
     repository = host.find_repository(full_name.downcase, previous_names: false)
     if repository
-      if !force && repository.last_synced_at && repository.last_synced_at > 1.week.ago
-        # if recently synced, schedule for syncing 1 day later
-        delay = (repository.last_synced_at + 1.day) - Time.now
-        UpdateRepositoryWorker.perform_in(delay, repository.id)
-        return
-      end
+      return if !force && repository.recently_synced?
 
       repository.sync_async(force)
       repository.sync_commit_stats_async if force

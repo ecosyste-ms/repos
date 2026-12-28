@@ -203,8 +203,12 @@ class Repository < ApplicationRecord
     Scorecard.exists?(repository_id: id)
   end
 
+  def recently_synced?
+    last_synced_at.present? && last_synced_at > 1.week.ago
+  end
+
   def inactive_sync_due?
-    !fork? && !archived? && (last_synced_at.nil? || last_synced_at <= 1.week.ago)
+    !fork? && !archived? && !recently_synced?
   end
 
   def owner_record
@@ -253,15 +257,10 @@ class Repository < ApplicationRecord
   end
 
   def sync(force: false)
+    return if !force && recently_synced?
     return if host.nil?
     return if owner_record&.hidden?
 
-    if !force && last_synced_at && last_synced_at > 1.week.ago
-      # if recently synced, schedule for syncing 1 day later
-      delay = (last_synced_at + 1.day) - Time.now
-      UpdateRepositoryWorker.perform_in(delay, id)
-      return
-    end
     host.host_instance.update_from_host(self)
   end
 
