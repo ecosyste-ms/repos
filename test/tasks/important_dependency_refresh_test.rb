@@ -50,7 +50,7 @@ class ImportantDependencyRefreshTest < ActiveSupport::TestCase
   test "other interesting repositories have a separate cursor and report duplicate jobs" do
     record = create(:repository, private: false)
     create(:manifest, repository: record)
-    record.parse_dependencies_async
+    ParseDependenciesWorker.perform_async(record.id, true)
     REDIS.set(@other, record.id - 1)
     ENV.update("ENQUEUE" => "1", "GROUP" => "interesting", "LIMIT" => "10")
     RepositoryImportance.expects(:sync_ids).with("interesting", cursor: record.id - 1, limit: 500).returns([record.id])
