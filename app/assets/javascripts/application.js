@@ -3,6 +3,7 @@
 //= require jquery
 //= require chartkick
 //= require Chart.bundle
+//= require usage_requirements
 
 function renderFileList(files, path) {
   $('#files-content').hide().html('');

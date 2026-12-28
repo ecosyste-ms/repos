@@ -1,7 +1,7 @@
 class UsageListing
   SORTS = { "Stars" => "stargazers_count", "Forks" => "forks_count", "Name" => "full_name",
             "Created" => "created_at", "Last push" => "pushed_at", "Updated" => "updated_at" }.freeze
-  REPOSITORY_FILTERS = %i[language host_name fork archived min_stars kind file_kind].freeze
+  REPOSITORY_FILTERS = %i[language host_name fork archived min_stars kind file_kind requirement].freeze
   FILTERS = (REPOSITORY_FILTERS + %i[sort order page per_page]).freeze
 
   attr_reader :repositories, :sort, :order
@@ -32,7 +32,8 @@ class UsageListing
       retry_deadline: deadline,
       language: @params[:language].to_s.strip.presence, host_id: host_id,
       fork: boolean(:fork), archived: boolean(:archived), min_stars: stars,
-      kind: @params[:kind].presence, file_kind: @params[:file_kind].presence)
+      kind: @params[:kind].presence, file_kind: @params[:file_kind].presence,
+      requirements: [@params[:requirement]].compact_blank.presence)
     @repositories = if host && !host_id
       page.finalize(0)
       []
