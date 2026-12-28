@@ -1,6 +1,22 @@
 require "test_helper"
 
 class OwnerTest < ActiveSupport::TestCase
+  test 'spreads the oldest owner syncs across the cron interval' do
+    host = create(:host)
+    recent = create(:owner, host: host, last_synced_at: 1.day.ago)
+    oldest = create(:owner, host: host, last_synced_at: nil)
+    SyncOwnerWorker.clear
+
+    freeze_time do
+      Owner.sync_least_recently_synced
+      jobs = SyncOwnerWorker.jobs
+      assert_equal [[host.id, oldest.login], [host.id, recent.login]], jobs.map { |job| job['args'] }
+      assert_equal [Time.now.to_f, 5.minutes.from_now.to_f], jobs.map { |job| job.fetch('at') }
+    end
+  ensure
+    SyncOwnerWorker.clear
+  end
+
   context 'associations' do
     should belong_to(:host)
   end
