@@ -1,6 +1,21 @@
 require "test_helper"
 
 class UpdateRepositoryWorkerTest < ActiveSupport::TestCase
+  test "refreshes an ordinary repository exactly one week after its last sync" do
+    freeze_time do
+      repo = create(:github_repository, last_synced_at: 1.week.ago)
+      Hosts::Github.any_instance.expects(:update_from_host).with(repo)
+      UpdateRepositoryWorker.new.perform(repo.id)
+    end
+  end
+
+  test "a forced refresh still skips a hidden owner" do
+    repo = create(:hidden_repository, last_synced_at: 1.hour.ago)
+    create(:hidden_owner, host: repo.host)
+    Hosts::Github.any_instance.expects(:update_from_host).never
+    UpdateRepositoryWorker.new.perform(repo.id, true)
+  end
+
   test "a missing rename target keeps its history and receives only one retry" do
     repo = create(:github_repository, uuid: "1234")
     target = create(:github_org_repository, host: repo.host, uuid: "5678")
