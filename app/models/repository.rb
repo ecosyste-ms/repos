@@ -656,7 +656,7 @@ class Repository < ApplicationRecord
   end
 
   def ping_packages_async
-    PackagePings.enqueue(id)
+    self.class.current_transaction.after_commit { PackagePings.enqueue(id) }
   end
 
   def ping_packages

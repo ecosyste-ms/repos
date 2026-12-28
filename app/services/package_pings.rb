@@ -7,12 +7,18 @@ class PackagePings
   end
 
   def self.flush
-    # Keep pings received during delivery separate, even for the same repository.
-    REDIS.renamenx(PENDING, SENDING) if REDIS.exists?(PENDING)
     connection = Repository.ecosystem_connection(PACKAGES_DOMAIN)
+    promoted = false
     30.times do
       ids = REDIS.srandmember(SENDING, 100)
-      break if ids.empty?
+      if ids.empty?
+        # Drain retries first, then take one snapshot of new pings per run.
+        break if promoted || !REDIS.exists?(PENDING)
+
+        REDIS.renamenx(PENDING, SENDING)
+        promoted = true
+        ids = REDIS.srandmember(SENDING, 100)
+      end
 
       repositories = Repository.where(id: ids).select(:id, :host_id, :full_name).includes(:host).map do |repo|
         { repository_id: repo.id, repository_url: repo.html_url }
@@ -20,6 +26,10 @@ class PackagePings
       deliver(connection, repositories) unless repositories.empty?
       REDIS.srem(SENDING, ids)
     end
+  ensure
+    sending = REDIS.scard(SENDING)
+    pending = REDIS.scard(PENDING)
+    Rails.logger.info("packages:flush_pings sending=#{sending} pending=#{pending}") if sending + pending > 0
   end
 
   def self.deliver(connection, repositories)
