@@ -74,6 +74,27 @@ class UsageControllerTest < ActionDispatch::IntegrationTest
     assert_select "#repository_#{second.id}"
   end
 
+  test "the sidebar filters an exact requirement on the same declaration across pages" do
+    ENV["CLICKHOUSE_HTML_USAGE"] = "npm"
+    host = create(:github_host)
+    repos = 2.times.map { create(:repository, host: host, private: false) }
+    value = ">=1.0, <2.0"
+    client = mock
+    ClickhouseClient.stubs(:from_env).returns(client)
+    client.expects(:query).twice.with { |sql, filters|
+      sql.include?("arrayExists") && sql.include?("d.kind") && sql.include?("d.manifest_kind") &&
+        filters[:req0] == value.unpack1("H*") && filters[:kind] == "runtime" && filters[:file_kind] == "manifest"
+    }.returns(repos.map { |repo| { "id" => repo.id } })
+    get usage_url("npm", "@scope/ui"), params: { requirement: value, kind: "runtime", file_kind: "manifest", per_page: 1 }
+    assert_response :success
+    input = css_select("aside input[name=requirement]").sole
+    assert_equal value, input["value"]
+    assert_equal api_v1_usage_requirements_path("npm", "@scope/ui", clickhouse: true), input["data-requirements-url"]
+    get css_select("a[href*='page=2']").first["href"]
+    assert_response :success
+    assert_select "#repository_#{repos.last.id}"
+  end
+
   test "the form lets each sort use its default direction" do
     ENV["CLICKHOUSE_HTML_USAGE"] = "*"
     create(:package_usage)
@@ -135,7 +156,7 @@ class UsageControllerTest < ActionDispatch::IntegrationTest
     ENV["CLICKHOUSE_HTML_USAGE"] = "*"
     create(:package_usage)
     ClickhouseClient.expects(:from_env).never
-    [{ page: 101 }, { sort: "bad" }, { fork: "invalid" }, { language: ["x"] }, { min_stars: -1 }].each do |options|
+    [{ page: 101 }, { sort: "bad" }, { fork: "invalid" }, { language: ["x"] }, { requirement: ["x"] }, { min_stars: -1 }].each do |options|
       get usage_url("npm", "lodash"), params: options
       assert_response :bad_request
       assert_nil response.headers["CDN-Cache-Control"]

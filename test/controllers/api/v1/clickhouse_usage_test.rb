@@ -55,6 +55,31 @@ class ClickhouseUsageTest < ActionDispatch::IntegrationTest
     SQL
     @requirements_url = api_v1_usage_requirements_url("pypi", "torch")
   end
+  test "usage sidebar suggestions and exact matches work with only HTML ClickHouse enabled" do
+    previous_html = ENV["CLICKHOUSE_HTML_USAGE"]
+    setup_declarations
+    ENV.delete("CLICKHOUSE_DEPENDENT_REPOSITORIES")
+    ENV["CLICKHOUSE_HTML_USAGE"] = "pypi"
+    url = usage_url("pypi", "torch")
+    get url, params: { requirement: " " }
+    assert_response :success
+    assert_select ".repository", count: 3
+
+    get css_select("aside input[name=requirement]").sole["data-requirements-url"]
+    assert_response :success
+    assert_equal ["1.5", 2], response.parsed_body.first.values_at("requirement", "dependents_count")
+
+    get url, params: { requirement: "1.5" }
+    assert_response :success
+    assert_select ".repository", count: 2
+
+    get url, params: { requirement: "1.5 " }
+    assert_response :success
+    assert_select ".repository", count: 0
+  ensure
+    ENV["CLICKHOUSE_HTML_USAGE"] = previous_html
+  end
+
 
   test "popular requirements count each repository once and cache by snapshot and declaration filters" do
     setup_declarations

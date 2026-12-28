@@ -19,6 +19,12 @@
     <%= form.label :host_name, "Host", class: "form-label" %>
     <%= form.text_field :host_name, value: params[:host_name], placeholder: "Name or domain", class: "form-control" %>
   </div>
+  <div class="col-12 col-sm-6 col-lg-12">
+    <%= form.label :requirement, "Requirement", class: "form-label" %>
+    <%= form.text_field :requirement, value: params[:requirement], placeholder: "Any requirement",
+          class: "form-control", autocomplete: "off",
+          data: { requirements_url: api_v1_usage_requirements_path(@package_usage.ecosystem, @package_usage.name, clickhouse: true) } %>
+  </div>
   <% { kind: ["Dependency", { "Runtime" => "runtime", "Development" => "development" }],
        file_kind: ["File type", { "Manifest" => "manifest", "Lockfile" => "lockfile" }],
        fork: ["Forks", { "Exclude forks" => "false", "Only forks" => "true" }],
