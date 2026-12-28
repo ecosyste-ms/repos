@@ -160,11 +160,15 @@ class Repository < ApplicationRecord
   def self.parse_dependencies_async
     Repository.where.not(dependency_job_id: nil).limit(2000).select("id, dependencies_parsed_at").each(&:parse_dependencies_async)
     return if Sidekiq::Queue.new("dependencies").size > 2_000
-    Repository.where(status: nil)
-      .where(fork: false)
-      .where(dependencies_parsed_at: nil, dependency_job_id: nil)
-      .select("id, dependencies_parsed_at")
-      .limit(2000).each(&:parse_dependencies_async)
+    key = "repositories:missing_dependencies:cursor"
+    cursor = REDIS.get(key).to_i
+    ids = where(status: nil, fork: false, dependencies_parsed_at: nil, dependency_job_id: nil)
+      .where("id > ?", cursor).order(:id).limit(2000).pluck(:id)
+    if ids.any?
+      cooldowns = REDIS.mget(*ids.map { |id| "repositories:dependency_failure:#{id}" })
+      ids.zip(cooldowns).each { |id, failed| ParseDependenciesWorker.perform_async(id) unless failed }
+    end
+    REDIS.set(key, ids.size == 2000 ? ids.last : 0)
   end
 
   def self.download_tags_async
@@ -300,56 +304,64 @@ class Repository < ApplicationRecord
     ParseDependenciesWorker.perform_async(id)
   end
 
-  def parse_dependencies(&on_pending)
+  def parse_dependencies(fresh: false, &on_pending)
     connection = ecosystem_connection(PARSER_DOMAIN)
-
-    res = if dependency_job_id
-      connection.get("/api/v1/jobs/#{dependency_job_id}")
-    else
-      connection.post("/api/v1/jobs?url=#{CGI.escape(download_url)}")
+    # Retire the old job before posting so a concurrent poll cannot apply its results.
+    with_lock { update_column(:dependency_job_id, nil) if dependency_job_id } if fresh
+    response = connection.get("/api/v1/jobs/#{dependency_job_id}") if dependency_job_id
+    if !response || response.status == 404
+      response = connection.post("/api/v1/jobs?url=#{CGI.escape(download_url)}")
     end
 
-    if res.status == 404 && dependency_job_id.present?
-      update_column(:dependency_job_id, nil)
-      res = connection.post("/api/v1/jobs?url=#{CGI.escape(download_url)}")
+    if [408, 429].include?(response.status) || response.status >= 500
+      raise Faraday::ServerError, "Parser returned HTTP #{response.status}"
     end
-
-    if res.success?
-      json = Oj.load(res.body)
-      record_dependency_parsing(json, &on_pending)
-    end
+    payload = response.success? ? Oj.load(response.body) : { "status" => "error" }
+    record_dependency_parsing(payload, &on_pending)
   end
 
   def record_dependency_parsing(json)
-    if ["complete", "error"].include?(json["status"])
-      if json["status"] == "complete"
-        transaction do
-          lock!
-          new_manifests = json["results"].to_h.with_indifferent_access["manifests"]
-          changed = usage_updated_at.nil?
+    expected_job = dependency_job_id
+    result = with_lock do
+      # A different worker may have replaced this job during the HTTP request.
+      next unless dependency_job_id == expected_job
 
-          if new_manifests.blank?
-            manifest_ids = manifests.pluck(:id)
-            changed ||= manifest_ids.any?
-            Dependency.where(manifest_id: manifest_ids).delete_all if manifest_ids.any?
-            manifests.delete_all
-          else
-            new_manifests.each { |m| changed = sync_manifest(m) || changed }
-            changed = delete_old_manifests(new_manifests).to_i.positive? || changed
-          end
-          now = Time.current
-          attributes = {dependencies_parsed_at: now, dependency_job_id: nil}
-          attributes[:usage_updated_at] = now if changed
-          update!(attributes)
+      case json.fetch("status")
+      when "error"
+        update_column(:dependency_job_id, nil)
+        next :failed
+      when "complete"
+        files = json["results"].is_a?(Hash) && json["results"]["manifests"]
+        manifests = files.map(&:with_indifferent_access) if files.is_a?(Array) && files.all?(Hash)
+        unless manifests&.all? { |file| file[:path].present? && (file[:ecosystem] || file[:platform]).present? }
+          update_column(:dependency_job_id, nil)
+          next :malformed
         end
+        changed = usage_updated_at.nil?
+        parsed = manifests.select { |file| file[:success] != false && file[:dependencies].is_a?(Array) }
+        parsed.each { |file| changed = sync_manifest(file) || changed }
+        changed = delete_old_manifests(manifests).to_i.positive? || changed
+        now = Time.current
+        attributes = {dependency_job_id: nil}
+        attributes[:dependencies_parsed_at] = now if parsed.size == manifests.size
+        attributes[:usage_updated_at] = now if changed
+        update!(attributes)
+        next :failed if parsed.size != manifests.size
       else
-        update_columns(dependencies_parsed_at: Time.current, dependency_job_id: nil)
+        job_id = json.fetch("id")
+        update_column(:dependency_job_id, job_id) if dependency_job_id != job_id
+        next :pending
       end
-    else
-      update_column(:dependency_job_id, json["id"]) if dependency_job_id != json["id"]
-      return yield if block_given?
-      ParseDependenciesWorker.perform_in(10.minutes, id)
     end
+    if result == :malformed
+      Rails.error.report(ArgumentError.new("Invalid Parser manifests"), handled: true, context: { repository_id: id })
+    end
+    if [:failed, :malformed].include?(result) && dependencies_parsed_at.nil?
+      REDIS.set("repositories:dependency_failure:#{id}", "1", ex: 1.day.to_i)
+    end
+    return unless result == :pending
+
+    block_given? ? yield : ParseDependenciesWorker.perform_in(10.minutes, id)
   end
 
   def enqueue_usage_update
@@ -424,15 +436,22 @@ class Repository < ApplicationRecord
     SyncExtraDetailsWorker.perform_async(id)
   end
 
+  def parse_dependencies_for_sync
+    parse_dependencies
+  rescue Faraday::ServerError, Faraday::TimeoutError, Faraday::ConnectionFailed
+    parse_dependencies_async
+    :deferred
+  end
+
   def sync_extra_details(force: false)
     return if owner_record&.hidden?
     return if fork? && !force
     return unless files_changed? || force
     if pushed_at.present? || force
-      parse_dependencies unless dependencies_parsed_at.present? && dependencies_parsed_at > pushed_at
+      parse_result = parse_dependencies_for_sync unless dependencies_parsed_at.present? && dependencies_parsed_at > pushed_at
       update_metadata_files
       download_tags
-      parse_dependencies if dependency_job_id.present?
+      parse_dependencies_for_sync if dependency_job_id.present? && parse_result != :deferred
       sync_scorecard_async
       # sync_commit_stats
     end

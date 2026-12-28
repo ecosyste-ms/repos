@@ -90,6 +90,161 @@ class DependencyPollingTest < ActiveSupport::TestCase
     ParseDependenciesWorker.perform_one
   end
 
+  test 'a fresh parse replaces an old job and polls the replacement without duplicate submissions' do
+    record = create(:github_repository, dependency_job_id: 'old', fork: true)
+    manifest = create(:manifest, repository: record, ecosystem: 'npm', filepath: 'yarn.lock', kind: 'lockfile', sha: nil)
+    create(:dependency, repository: record, manifest: manifest, package_name: 'base62')
+    submit = stub_request(:post, "#{PARSER_DOMAIN}/api/v1/jobs").with(query: { url: record.download_url })
+      .to_return(body: { status: 'queued', id: 'replacement' }.to_json)
+    file = { path: 'yarn.lock', ecosystem: 'npm', kind: 'lockfile', dependencies: [{ name: 'other' }] }
+    stub_request(:get, "#{PARSER_DOMAIN}/api/v1/jobs/replacement")
+      .to_return(body: { status: 'complete', results: { manifests: [file] } }.to_json)
+
+    assert ParseDependenciesWorker.perform_async(record.id, true)
+    assert_not ParseDependenciesWorker.perform_async(record.id, true)
+    ParseDependenciesWorker.perform_one
+    assert_equal 'replacement', record.reload.dependency_job_id
+    assert_equal [record.id], ParseDependenciesWorker.jobs.sole['args']
+    assert_not record.parse_dependencies_async
+    ParseDependenciesWorker.perform_one
+    assert_requested submit, times: 1
+    assert_equal ['other'], manifest.dependencies.reload.pluck(:package_name)
+    assert_nil record.reload.dependency_job_id
+  end
+
+  test 'a transient submission or poll failure retries without recording a successful parse' do
+    record = create(:github_repository, dependencies_parsed_at: 1.month.ago)
+    before = record.reload.dependencies_parsed_at
+    stub_request(:post, "#{PARSER_DOMAIN}/api/v1/jobs").with(query: { url: record.download_url })
+      .to_return(status: 429).then.to_return(body: { id: 'submitted', status: 'queued' }.to_json)
+    stub_request(:get, "#{PARSER_DOMAIN}/api/v1/jobs/submitted")
+      .to_return(status: 503).then.to_return(body: { status: 'error' }.to_json)
+
+    record.parse_dependencies_async
+    2.times do
+      job = ParseDependenciesWorker.jobs.sole.deep_dup
+      assert_raises(Faraday::ServerError) { ParseDependenciesWorker.perform_one }
+      ParseDependenciesWorker.process_job(job)
+    end
+    assert_nil record.reload.dependency_job_id
+    assert_equal before, record.dependencies_parsed_at
+    assert_empty ParseDependenciesWorker.jobs
+  end
+
+  test 'a late response cannot replace a newer job' do
+    record = create(:github_repository, dependency_job_id: 'old')
+    stub_request(:get, "#{PARSER_DOMAIN}/api/v1/jobs/old").to_return do
+      record.update_column(:dependency_job_id, 'new')
+      { body: { status: 'complete', results: { manifests: [] } }.to_json }
+    end
+    record.parse_dependencies_async
+    ParseDependenciesWorker.perform_one
+    assert_equal 'new', record.reload.dependency_job_id
+    assert_nil record.dependencies_parsed_at
+  end
+
+  test 'failed files keep previous dependencies while valid files update' do
+    record = create(:github_repository, dependency_job_id: 'partial', dependencies_parsed_at: 1.month.ago)
+    before = record.reload.dependencies_parsed_at
+    manifest = create(:manifest, repository: record, ecosystem: 'npm', filepath: 'package.json')
+    create(:dependency, repository: record, manifest: manifest, package_name: 'keep')
+    files = [
+      { path: 'package.json', ecosystem: 'npm', kind: 'manifest', success: false, dependencies: [] },
+      { path: 'yarn.lock', ecosystem: 'npm', kind: 'lockfile', success: true, dependencies: [{ name: 'added' }] }
+    ]
+    stub_request(:get, "#{PARSER_DOMAIN}/api/v1/jobs/partial")
+      .to_return(body: { status: 'complete', results: { manifests: files } }.to_json)
+
+    record.parse_dependencies_async
+    ParseDependenciesWorker.perform_one
+    assert_nil record.reload.dependency_job_id
+    assert_equal before, record.dependencies_parsed_at
+    assert_equal %w[added keep], Dependency.where(repository_id: record.id).pluck(:package_name).sort
+  end
+
+  test 'a scheduled poll cannot block a fresh request and polls its replacement' do
+    record = create(:github_repository, dependency_job_id: 'old')
+    assert ParseDependenciesWorker.perform_in(10.minutes, record.id)
+    assert ParseDependenciesWorker.perform_async(record.id, true)
+    assert_not ParseDependenciesWorker.perform_async(record.id, true)
+    stub_request(:post, "#{PARSER_DOMAIN}/api/v1/jobs").with(query: { url: record.download_url })
+      .to_return(body: { status: 'queued', id: 'new' }.to_json)
+    stub_request(:get, "#{PARSER_DOMAIN}/api/v1/jobs/new")
+      .to_return(body: { status: 'complete', results: { manifests: [] } }.to_json)
+
+    ParseDependenciesWorker.jobs.reverse!
+    ParseDependenciesWorker.perform_one
+    assert_equal 'new', record.reload.dependency_job_id
+    assert_equal [record.id], ParseDependenciesWorker.jobs.sole['args']
+    ParseDependenciesWorker.perform_one
+    assert record.reload.dependencies_parsed_at
+  end
+
+  test 'a previous inline completion during submission cannot lose the replacement' do
+    record = create(:github_repository, dependency_job_id: 'old')
+    stub_request(:post, "#{PARSER_DOMAIN}/api/v1/jobs").with(query: { url: record.download_url }).to_return do
+      record.record_dependency_parsing('status' => 'complete', 'results' => { 'manifests' => [] })
+      { body: { status: 'queued', id: 'new' }.to_json }
+    end
+    ParseDependenciesWorker.perform_async(record.id, true)
+    ParseDependenciesWorker.perform_one
+    assert_equal 'new', record.reload.dependency_job_id
+    assert_nil record.dependencies_parsed_at
+  end
+
+  test 'a rejected refresh retires the previous job' do
+    record = create(:github_repository, dependency_job_id: 'old')
+    stub_request(:post, "#{PARSER_DOMAIN}/api/v1/jobs").with(query: { url: record.download_url }).to_return(status: 422)
+    ParseDependenciesWorker.perform_async(record.id, true)
+    ParseDependenciesWorker.perform_one
+    assert_nil record.reload.dependency_job_id
+    assert_nil record.dependencies_parsed_at
+    assert_empty ParseDependenciesWorker.jobs
+  end
+
+  test 'malformed completion retains dependencies and stops polling' do
+    record = create(:github_repository, dependency_job_id: 'bad')
+    manifest = create(:manifest, repository: record)
+    dep = create(:dependency, repository: record, manifest: manifest)
+    stub_request(:get, "#{PARSER_DOMAIN}/api/v1/jobs/bad").to_return(body: { status: 'complete', results: {} }.to_json)
+    Rails.error.expects(:report).once
+    record.parse_dependencies_async
+    ParseDependenciesWorker.perform_one
+    assert_nil record.reload.dependency_job_id
+    assert_nil record.dependencies_parsed_at
+    assert Dependency.exists?(dep.id)
+    assert_empty ParseDependenciesWorker.jobs
+  end
+
+  test 'missing dependency sweep defers first failures and still queues other repositories' do
+    host = create(:github_host)
+    failed, partial, other = 3.times.map { |i| create(:repository, host: host, full_name: "org/repo#{i}", status: nil, fork: false) }
+    keys = [failed, partial, other].map { |r| "repositories:dependency_failure:#{r.id}" }
+    cursor = "repositories:missing_dependencies:cursor"
+    REDIS.del(cursor, *keys)
+    failed.record_dependency_parsing('status' => 'error')
+    partial.record_dependency_parsing('status' => 'complete', 'results' => { 'manifests' => [
+      { 'path' => 'package.json', 'ecosystem' => 'npm', 'dependencies' => nil }
+    ] })
+    Sidekiq::Queue.stubs(:new).with('dependencies').returns(stub(size: 0))
+    Repository.parse_dependencies_async
+    assert_equal [[other.id]], ParseDependenciesWorker.jobs.pluck('args')
+    keys.first(2).each { |key| assert_in_delta 1.day.to_i, REDIS.ttl(key), 5 }
+  ensure
+    REDIS.del(cursor, *keys) if cursor
+  end
+
+  test 'Parser downtime does not interrupt metadata or release syncing' do
+    record = create(:github_repository, fork: false, files_changed: true, pushed_at: 1.day.ago)
+    stub_request(:post, "#{PARSER_DOMAIN}/api/v1/jobs").with(query: { url: record.download_url }).to_return(status: 503)
+    record.expects(:update_metadata_files)
+    record.expects(:download_tags)
+    record.expects(:sync_scorecard_async)
+    record.sync_extra_details
+    assert_equal [record.id], ParseDependenciesWorker.jobs.sole['args']
+    assert_not record.reload.files_changed?
+  end
+
   def stub_pending_poll(record)
     id = record.dependency_job_id
     stub_request(:get, "#{PARSER_DOMAIN}/api/v1/jobs/#{id}")
