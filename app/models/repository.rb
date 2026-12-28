@@ -1,6 +1,7 @@
 class Repository < ApplicationRecord
   include EcosystemApiClient
 
+  GITLAB_PENDING_KEY = "repositories:#{Rails.env}:inactive_gitlab"
   INACTIVE_SYNC_BATCH_SIZE = 3_000
   INACTIVE_SYNC_CURSOR_KEY = 'repositories:inactive_sync_cursor'
   INACTIVE_SYNC_END_ID_KEY = 'repositories:inactive_sync_end_id'
@@ -139,22 +140,41 @@ class Repository < ApplicationRecord
     end
 
     cursor = REDIS.get(INACTIVE_SYNC_CURSOR_KEY).to_i
-    ids = where(id: (cursor + 1)..sweep_end_id).order(:id).limit(batch_size).pluck(:id)
+    rows = where(id: (cursor + 1)..sweep_end_id).order(:id).limit(batch_size).pluck(:id, :host_id)
+    gitlab_id = Host.find_by_name('gitlab.com')&.id
+    gitlab, other = rows.partition { |_, host_id| gitlab_id && host_id == gitlab_id }
+    REDIS.zadd(GITLAB_PENDING_KEY, gitlab.map { |id, _| [id, id] }) if gitlab.any?
+    enqueue_pending_gitlab_syncs
 
-    if ids.empty?
+    if rows.empty?
       REDIS.del(INACTIVE_SYNC_CURSOR_KEY, INACTIVE_SYNC_END_ID_KEY)
       return 0
     end
 
-    ids.each_slice(1_000) do |batch|
-      Sidekiq::Client.push_bulk(
-        'class' => 'SyncInactiveRepositoryWorker',
-        'queue' => 'default',
-        'args' => batch.map { |id| [id] }
-      )
-    end
-    REDIS.set(INACTIVE_SYNC_CURSOR_KEY, ids.last)
-    ids.size
+    enqueue_inactive_ids(other.map(&:first)) if other.any?
+    REDIS.set(INACTIVE_SYNC_CURSOR_KEY, rows.last.first)
+    rows.size
+  end
+
+  def self.enqueue_pending_gitlab_syncs
+    return if REDIS.exists?(GitlabRateLimit::PAUSE_KEY)
+
+    ids = REDIS.zrange(GITLAB_PENDING_KEY, 0, 999).map(&:to_i)
+    return if ids.empty?
+
+    start = GitlabRateLimit.reserve(ids.size)
+    times = ids.each_index.map { |i| start + i * GitlabRateLimit::SLOT_MS / 1000.0 }
+    enqueue_inactive_ids(ids, at: times)
+    REDIS.zrem(GITLAB_PENDING_KEY, ids)
+  end
+
+  def self.enqueue_inactive_ids(ids, at: nil)
+    Sidekiq::Client.push_bulk(
+      'class' => 'SyncInactiveRepositoryWorker',
+      'queue' => 'default',
+      'args' => ids.map { |id| [id] },
+      'at' => at
+    )
   end
 
   def self.parse_dependencies_async

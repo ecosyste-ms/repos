@@ -5,10 +5,25 @@ class GitlabRateLimit
   MAX_DELAY = 24.hours.to_i
   JITTER = 5.minutes.to_i
 
+  # Leave one request per second for live traffic.
+  SLOT_MS = 1000 / (LIMIT / WINDOW - 1)
+  PAUSE_KEY = "gitlab_rate_limit:#{Rails.env}:gitlab.com"
+  SLOT_KEY = "#{PAUSE_KEY}:slots"
+
+  def self.reserve(count, delay: 0)
+    first = REDIS.eval(<<~LUA, keys: [PAUSE_KEY, SLOT_KEY], argv: [delay * 1000, count, SLOT_MS])
+      local start = math.max(tonumber(ARGV[1]), redis.call('pttl', KEYS[1]), redis.call('pttl', KEYS[2]))
+      redis.call('psetex', KEYS[2], start + ARGV[2] * ARGV[3], '1')
+      return start
+    LUA
+    Time.now.to_f + first / 1000.0
+  end
+
   class Deferred < StandardError
-    attr_reader :retry_after
+    attr_reader :retry_after, :host
 
     def initialize(host, retry_after)
+      @host = host
       @retry_after = retry_after
       super("GitLab requests to #{host} paused for #{retry_after} seconds")
     end
