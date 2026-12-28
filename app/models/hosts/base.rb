@@ -112,7 +112,7 @@ module Hosts
     end
 
     def recent_names(since, order:, timestamp:, name:)
-      cutoff = Time.current - since
+      cutoff = (Time.current - since).change(usec: 0)
       names = Set.new
       page = 1
 

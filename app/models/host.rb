@@ -197,7 +197,15 @@ class Host < ApplicationRecord
     end
   end
 
-  def sync_recently_changed_repos_async(since = 15.minutes)
+  def recent_activity_window
+    case kind.downcase
+    when "gitlab" then 90.minutes
+    when "gitea", "forgejo" then 30.minutes
+    else 15.minutes
+    end
+  end
+
+  def sync_recently_changed_repos_async(since = recent_activity_window)
     host_instance.recently_changed_repo_names(since).first(1000).each do |full_name|
       sync_repository_async(full_name)
     end
