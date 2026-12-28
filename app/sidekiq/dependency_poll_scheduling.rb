@@ -5,7 +5,7 @@ module DependencyPollScheduling
     failure = nil
     [0, 0.1, 0.5].each do |delay|
       sleep(delay) if delay.positive?
-      return if self.class.perform_in(10.minutes, @poll_id)
+      return if self.class.perform_in(@poll_delay || 10.minutes, @poll_id)
 
       # A lost Redis reply can leave a lock without a scheduled job.
       break

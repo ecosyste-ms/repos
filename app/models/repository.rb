@@ -361,7 +361,8 @@ class Repository < ApplicationRecord
     end
     return unless result == :pending
 
-    block_given? ? yield : ParseDependenciesWorker.perform_in(10.minutes, id)
+    delay = expected_job == dependency_job_id ? 10.minutes : 30.seconds
+    block_given? ? yield(delay) : ParseDependenciesWorker.perform_in(delay, id)
   end
 
   def enqueue_usage_update

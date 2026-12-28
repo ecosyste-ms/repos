@@ -47,7 +47,7 @@ class DependencyPollingTest < ActiveSupport::TestCase
 
     record.parse_dependencies
     assert_equal id, record.reload.dependency_job_id
-    assert_in_delta 10.minutes.from_now.to_f, ParseDependenciesWorker.jobs.sole.fetch('at'), 2
+    assert_in_delta 30.seconds.from_now.to_f, ParseDependenciesWorker.jobs.sole.fetch('at'), 2
     ParseDependenciesWorker.perform_one
     assert_nil record.reload.dependency_job_id
   end
@@ -104,6 +104,7 @@ class DependencyPollingTest < ActiveSupport::TestCase
     assert_not ParseDependenciesWorker.perform_async(record.id, true)
     ParseDependenciesWorker.perform_one
     assert_equal 'replacement', record.reload.dependency_job_id
+    assert_in_delta 30.seconds.from_now.to_f, ParseDependenciesWorker.jobs.sole.fetch("at"), 2
     assert_equal [record.id], ParseDependenciesWorker.jobs.sole['args']
     assert_not record.parse_dependencies_async
     ParseDependenciesWorker.perform_one
@@ -266,10 +267,11 @@ class DependencyPollingTest < ActiveSupport::TestCase
     )
 
     record.parse_dependencies_async
-    2.times do
+    2.times do |attempt|
       worker.perform_one
       assert_equal job[:id], record.reload.dependency_job_id
-      assert_in_delta 10.minutes.from_now.to_f, worker.jobs.sole.fetch('at'), 2
+      delay = record.is_a?(Repository) && attempt.zero? ? 30.seconds : 10.minutes
+      assert_in_delta delay.from_now.to_f, worker.jobs.sole.fetch("at"), 2
       record.parse_dependencies_async
       assert_equal 1, worker.jobs.size
     end
