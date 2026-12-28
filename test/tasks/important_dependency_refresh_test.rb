@@ -10,8 +10,9 @@ class ImportantDependencyRefreshTest < ActiveSupport::TestCase
     ENV.delete("GROUP")
     ENV["BEFORE"] = 1.day.ago.iso8601
     ENV["LIMIT"] = "1"
-    @key = "repositories:dependency_refresh:critical"
-    @other = "repositories:dependency_refresh:interesting"
+    cutoff = Time.iso8601(ENV.fetch("BEFORE")).to_i
+    @key = "repositories:dependency_refresh:critical:#{cutoff}"
+    @other = "repositories:dependency_refresh:interesting:#{cutoff}"
     REDIS.del(@key, @other)
     SidekiqUniqueJobs.config.stubs(:lock_prefix).returns("refresh:#{SecureRandom.uuid}")
     ParseDependenciesWorker.clear
@@ -55,9 +56,30 @@ class ImportantDependencyRefreshTest < ActiveSupport::TestCase
     ENV.update("ENQUEUE" => "1", "GROUP" => "interesting", "LIMIT" => "10")
     RepositoryImportance.expects(:sync_ids).with("interesting", cursor: record.id - 1, limit: 500).returns([record.id])
     assert_equal [record.id], report["not_queued"]
-    assert_equal "0", REDIS.get(@other)
+    assert report["complete"]
     assert_nil REDIS.get(@key)
     assert_equal 1, ParseDependenciesWorker.jobs.size
+  end
+
+  test "a completed pass cannot replace a job that is still polling" do
+    record = create(:github_repository, private: false)
+    create(:manifest, repository: record)
+    ENV.update("ENQUEUE" => "1", "LIMIT" => "100")
+    RepositoryImportance.expects(:sync_ids).once.returns([record.id])
+    assert_equal [record.id], report["queued"]
+    stub_request(:post, "#{PARSER_DOMAIN}/api/v1/jobs").with(query: { url: record.download_url })
+      .to_return(body: { status: "queued", id: "pending" }.to_json)
+    Sidekiq::Testing.server_middleware { |chain| chain.add SidekiqUniqueJobs::Middleware::Server }
+    ParseDependenciesWorker.perform_one
+    assert report["complete"]
+    assert_equal [[record.id]], ParseDependenciesWorker.jobs.pluck("args")
+  ensure
+    Sidekiq::Testing.server_middleware { |chain| chain.remove SidekiqUniqueJobs::Middleware::Server }
+  end
+
+  test "a future cutoff cannot start a pass" do
+    ENV["BEFORE"] = 1.day.from_now.iso8601
+    assert_raises(ArgumentError) { report }
   end
 
   test "queue pressure pauses before reading candidates or moving the cursor" do

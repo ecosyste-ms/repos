@@ -32,7 +32,7 @@ namespace :dependencies do
     end
   end
 
-  desc 'Preview one batch of important repositories with manifests. Set BEFORE to an ISO 8601 timestamp and ENQUEUE=1 to submit'
+  desc 'Preview one batch of important repositories with manifests. Reuse the same ISO 8601 BEFORE cutoff for each batch of a pass. Set ENQUEUE=1 to submit'
   task refresh_important: :environment do
     options = {
       group: ENV.fetch("GROUP", "critical"),
