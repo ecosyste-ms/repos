@@ -203,28 +203,11 @@ module Hosts
     end
 
     def recently_changed_repo_names(since = 1.hour)
-      target_time = Time.now - since
-      names = []
-      page = 1
-
-      repos = load_repo_names(page, "updated_at")
-      return [] unless repos.present? && repos.last.present?
-      oldest = repos.last["last_activity_at"]
-      names += repos.map { |repo| repo["path_with_namespace"] }
-
-      while oldest > target_time
-        page += 1
-        repos = load_repo_names(page, "updated_at")
-        break unless repos.present? && repos.last.present?
-        oldest = repos.last["last_activity_at"]
-        names += repos.map { |repo| repo["path_with_namespace"] }
-      end
-
-      names.uniq
+      recent_names(since, order: "last_activity_at", timestamp: "last_activity_at", name: "path_with_namespace")
     end
 
     def load_repo_names(page_number = 1, order = "created_at")
-      api_client.projects(per_page: 100, page: page_number, order_by: order, archived: false, simple: true)
+      api_client.projects(per_page: 100, page: page_number, order_by: order, sort: "desc", archived: false, simple: true)
     rescue *IGNORABLE_EXCEPTIONS
       []
     end

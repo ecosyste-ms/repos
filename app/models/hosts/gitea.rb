@@ -32,24 +32,7 @@ module Hosts
     end
 
     def recently_changed_repo_names(since = 1.hour)
-      target_time = Time.now - since
-      names = []
-      page = 1
-
-      repos = load_repo_names(page, 'updated')
-      return [] unless repos.is_a?(Array) && repos.present?
-      oldest = repos.last["updated_at"]
-      names += repos.map{|repo| repo["full_name"] }
-
-      while oldest > target_time
-        page += 1
-        repos = load_repo_names(page, 'updated')
-        break unless repos.is_a?(Array) && repos.present?
-        oldest = repos.last["updated_at"]
-        names += repos.map{|repo| repo["full_name"] }
-      end
-
-      return names.uniq
+      recent_names(since, order: "updated", timestamp: "updated_at", name: "full_name")
     end
 
     def topic_url(topic)
@@ -93,9 +76,10 @@ module Hosts
     end
 
     def load_repo_names(page, order)
-      resp = api_client.get("api/v1/repos/search?sort=#{order}&page=#{page}&limit=100")
+      resp = api_client.get("api/v1/repos/search?sort=#{order}&order=desc&page=#{page}&limit=100")
       return [] unless resp.success?
-      resp.body['data']
+      data = resp.body["data"]
+      data.is_a?(Array) ? data : []
     end
 
     def crawl_repositories_async
