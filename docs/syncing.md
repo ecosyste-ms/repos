@@ -19,15 +19,13 @@ Any repository found during crawling that isn't already tracked gets created via
 
 ## Polling for recently changed repositories
 
-Every 15 minutes, [`repositories:sync_recently_active`](../lib/tasks/repositories.rake#L13) asks each host for repositories that changed in the last 15 minutes via [`Host#sync_recently_changed_repos_async`](../app/models/host.rb#L146).
+Every 15 minutes, [`repositories:sync_recently_active`](../lib/tasks/repositories.rake) polls hosts in random order. The time between checks on a given host can exceed 15 minutes, so the GitLab, Gitea and Forgejo polls overlap.
 
-Each host type implements [`recently_changed_repo_names`](../app/models/hosts/base.rb#L114) differently:
+- [GitHub](../app/models/hosts/github.rb) uses the last 15 minutes of public events from timeline.ecosyste.ms.
+- [GitLab](../app/models/hosts/gitlab.rb) checks the last 90 minutes of project activity. [GitLab updates `last_activity_at` at most once an hour](https://docs.gitlab.com/api/projects/), so the window includes an extra hour.
+- [Gitea and Forgejo](../app/models/hosts/gitea.rb) check the last 30 minutes of updates using `updated_at`.
 
-- **GitHub** ([`Hosts::Github#recently_changed_repo_names`](../app/models/hosts/github.rb#L403)) queries timeline.ecosyste.ms's `/api/v1/events/repository_names` endpoint, paging backward through events until it reaches the target time. This captures any repository that had a push, release, issue, PR, or other public event.
-- **GitLab** ([`Hosts::Gitlab#recently_changed_repo_names`](../app/models/hosts/gitlab.rb#L222)) paginates projects sorted by `updated_at` descending, stopping when it reaches repos older than the target time.
-- **Gitea** ([`Hosts::Gitea#recently_changed_repo_names`](../app/models/hosts/gitea.rb#L34)) does the same with its search API sorted by `updated`.
-
-Up to 1000 repository names per host are queued for sync.
+GitLab, Gitea and Forgejo return the most recent projects first. Repos checks each timestamp on the final page and includes projects updated during the cutoff second. [Each poll](../app/models/host.rb) queues up to 1,000 repository names per host.
 
 ## GHArchive import
 

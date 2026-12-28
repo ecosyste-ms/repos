@@ -8,6 +8,7 @@ class Host < ApplicationRecord
 
   scope :kind, ->(kind) { where(kind: kind) }
 
+  RECENT_ACTIVITY_LIMIT = 1_000
   ESTIMATE_THRESHOLD = 1_000_000
   ESTIMATE_DROP_TOLERANCE = 0.05
 
@@ -192,13 +193,21 @@ class Host < ApplicationRecord
   end
 
   def sync_recently_changed_repos(since = 15.minutes)
-    host_instance.recently_changed_repo_names(since).first(1000).each do |full_name|
+    host_instance.recently_changed_repo_names(since).first(RECENT_ACTIVITY_LIMIT).each do |full_name|
       sync_repository(full_name)
     end
   end
 
-  def sync_recently_changed_repos_async(since = 15.minutes)
-    host_instance.recently_changed_repo_names(since).first(1000).each do |full_name|
+  def recent_activity_window
+    case kind.downcase
+    when "gitlab" then 90.minutes
+    when "gitea", "forgejo" then 30.minutes
+    else 15.minutes
+    end
+  end
+
+  def sync_recently_changed_repos_async(since = recent_activity_window)
+    host_instance.recently_changed_repo_names(since).first(RECENT_ACTIVITY_LIMIT).each do |full_name|
       sync_repository_async(full_name)
     end
   rescue Faraday::TimeoutError, Faraday::ConnectionFailed, Net::OpenTimeout, Socket::ResolutionError => e

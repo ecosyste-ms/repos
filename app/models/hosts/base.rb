@@ -111,6 +111,38 @@ module Hosts
       nil
     end
 
+    def recent_names(since, order:, timestamp:, name:)
+      cutoff = (Time.current - since).change(usec: 0)
+      names = Set.new
+      page = 1
+
+      loop do
+        repos = load_repo_names(page, order)
+        break if repos.blank?
+
+        previous_size = names.size
+        older = false
+        repos.each do |repo|
+          next unless repo && repo[name].present?
+          time = repo[timestamp]
+          time = Time.iso8601(time) if time.is_a?(String)
+          next unless time.respond_to?(:to_time)
+          if time < cutoff
+            older = true
+          else
+            names.add(repo[name])
+            return names.to_a if names.size >= Host::RECENT_ACTIVITY_LIMIT
+          end
+        rescue ArgumentError
+          next
+        end
+        break if older || names.size == previous_size
+
+        page += 1
+      end
+      names.to_a
+    end
+
     def recently_changed_repo_names(since=10.minutes)
       []
     end

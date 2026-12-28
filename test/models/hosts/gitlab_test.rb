@@ -274,12 +274,12 @@ class Hosts::GitlabTest < ActiveSupport::TestCase
         { "path_with_namespace" => "user/repo3", "last_activity_at" => old_time }
       ]
       
-      @gitlab_instance.stubs(:load_repo_names).with(1, "updated_at").returns(first_page)
-      @gitlab_instance.stubs(:load_repo_names).with(2, "updated_at").returns(second_page)
+      @gitlab_instance.stubs(:load_repo_names).with(1, "last_activity_at").returns(first_page)
+      @gitlab_instance.stubs(:load_repo_names).with(2, "last_activity_at").returns(second_page)
       
       result = @gitlab_instance.recently_changed_repo_names(1.hour)
       
-      assert_equal ["user/repo1", "user/repo2", "user/repo3"], result
+      assert_equal ["user/repo1", "user/repo2"], result
     end
 
     should 'handle pagination correctly and stop on empty page' do
@@ -297,12 +297,12 @@ class Hosts::GitlabTest < ActiveSupport::TestCase
         { "path_with_namespace" => "user/repo4", "last_activity_at" => old_time }
       ]
       
-      @gitlab_instance.stubs(:load_repo_names).with(1, "updated_at").returns(page1)
-      @gitlab_instance.stubs(:load_repo_names).with(2, "updated_at").returns(page2)
+      @gitlab_instance.stubs(:load_repo_names).with(1, "last_activity_at").returns(page1)
+      @gitlab_instance.stubs(:load_repo_names).with(2, "last_activity_at").returns(page2)
       
       result = @gitlab_instance.recently_changed_repo_names(1.hour)
       
-      assert_equal ["user/repo1", "user/repo2", "user/repo3", "user/repo4"], result
+      assert_equal ["user/repo1", "user/repo2", "user/repo3"], result
     end
 
     should 'remove duplicate repo names' do
@@ -318,8 +318,8 @@ class Hosts::GitlabTest < ActiveSupport::TestCase
         { "path_with_namespace" => "user/repo1", "last_activity_at" => old_time }
       ]
       
-      @gitlab_instance.stubs(:load_repo_names).with(1, "updated_at").returns(page1)
-      @gitlab_instance.stubs(:load_repo_names).with(2, "updated_at").returns(page2)
+      @gitlab_instance.stubs(:load_repo_names).with(1, "last_activity_at").returns(page1)
+      @gitlab_instance.stubs(:load_repo_names).with(2, "last_activity_at").returns(page2)
       
       result = @gitlab_instance.recently_changed_repo_names
       
