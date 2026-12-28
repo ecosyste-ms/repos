@@ -1,3 +1,5 @@
+require_relative "../cron_lock"
+
 namespace :dependencies do
   desc "Preview suspect imports for REPOSITORY_IDS (comma-separated). ENQUEUE=1 requests a reparse"
   task reparse_suspects: :environment do
@@ -27,6 +29,22 @@ namespace :dependencies do
 
     missing.each do |id|
       puts JSON.generate(repository_id: id, action: "not_found", manifests: [])
+    end
+  end
+
+  desc 'Preview one batch of important repositories with manifests. Set BEFORE to an ISO 8601 timestamp and ENQUEUE=1 to submit'
+  task refresh_important: :environment do
+    options = {
+      group: ENV.fetch("GROUP", "critical"),
+      before: Time.iso8601(ENV.fetch("BEFORE")),
+      limit: Integer(ENV.fetch("LIMIT", "100")),
+      enqueue: ENV["ENQUEUE"] == "1"
+    }
+    run = -> { puts JSON.generate(ImportantDependencyRefresh.run(**options)) }
+    if options[:enqueue]
+      CronLock.acquire("dependencies:refresh_important", ttl: 5.minutes, &run)
+    else
+      run.call
     end
   end
 end
