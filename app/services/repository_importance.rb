@@ -21,10 +21,9 @@ class RepositoryImportance
     Repository.visible_for_listing.where("repositories.last_synced_at IS NULL OR repositories.last_synced_at <= ?", SYNC_INTERVALS.fetch(group).ago)
   end
 
-  def self.enqueue_sync_batch(group, client: ClickhouseClient.from_env, database: "repos_importance")
-    limit = SYNC_BATCHES.fetch(group)
-    key = "repositories:importance_sync:#{group}"
-    cursor = REDIS.get(key).to_i
+  def self.sync_ids(group, cursor:, limit:, client: ClickhouseClient.from_env, database: "repos_importance")
+    raise ArgumentError, "Unknown importance group" unless SYNC_BATCHES.key?(group)
+
     rows = client.query(<<~SQL, database: database, cursor: cursor, limit: limit)
       SELECT repository_id
       FROM {database:Identifier}.repository_importance
@@ -33,7 +32,14 @@ class RepositoryImportance
       ORDER BY repository_id
       LIMIT {limit:UInt64}
     SQL
-    ids = rows.map { |row| Integer(row.fetch("repository_id")) }
+    rows.map { |row| Integer(row.fetch("repository_id")) }
+  end
+
+  def self.enqueue_sync_batch(group, client: ClickhouseClient.from_env, database: "repos_importance")
+    limit = SYNC_BATCHES.fetch(group)
+    key = "repositories:importance_sync:#{group}"
+    cursor = REDIS.get(key).to_i
+    ids = sync_ids(group, cursor: cursor, limit: limit, client: client, database: database)
     due = due_for_sync(group).where(id: ids).pluck(:id)
     SyncImportantRepositoryWorker.perform_bulk(due.map { |id| [id, group] }) if due.any?
     REDIS.set(key, ids.size < limit ? 0 : ids.last)
