@@ -223,14 +223,13 @@ module Hosts
         repository.assign_host_attributes(r)
         repository.tags_count = repository.tags.count if repository.tags_count.nil?
         if repository.changed?
-          repository.ping_packages_async
-
           repository.last_synced_at = Time.now
           if repository.pushed_at_changed?
             repository.files_changed = true
           end
           begin
-            repository.save! 
+            repository.save!
+            repository.ping_packages_async
           rescue ActiveRecord::RecordNotUnique
             # duplicate repository
           end

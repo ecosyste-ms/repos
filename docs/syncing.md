@@ -70,16 +70,9 @@ Syncs package usage metadata from packages.ecosyste.ms for the given ecosystem/p
 
 ## Outbound pings
 
-When a repository is synced and any attribute has changed, repos pings packages.ecosyste.ms via [`ping_packages_async`](../app/models/repository.rb#L472). This queues a [`PingPackagesWorker`](../app/sidekiq/ping_packages_worker.rb) (with a 1-day uniqueness lock) that sends:
+When a sync changes a repository or its metadata files, [`ping_packages_async`](../app/models/repository.rb) adds the repository ID to a Redis set after commit. Repeated updates to the same repository share one entry.
 
-```
-GET {PACKAGES_DOMAIN}/api/v1/packages/ping?repository_url={html_url}
-```
-
-This tells the packages service to re-sync all packages associated with that repository. The ping is triggered from two places:
-
-- [`Host#sync_repository`](../app/models/host.rb#L123) -- when creating or updating a repo via the host API
-- [`HostBase#update_from_host`](../app/models/hosts/base.rb#L195) -- when refreshing an existing repo's data
+Every minute, [`packages:flush_pings`](../lib/tasks/packages.rake) sends up to 30 batches of 100 repository IDs and current URLs to `POST /api/v1/packages/bulk_ping` on Packages. [`PackagePings`](../app/services/package_pings.rb) keeps new updates separate during delivery and removes each batch once Packages acknowledges it. If delivery fails, the next run retries outstanding IDs before sending new ones.
 
 ## Extra details
 
