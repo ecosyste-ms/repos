@@ -131,6 +131,7 @@ module Hosts
             older = true
           else
             names.add(repo[name])
+            return names.to_a if names.size >= Host::RECENT_ACTIVITY_LIMIT
           end
         rescue ArgumentError
           next

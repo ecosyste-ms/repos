@@ -43,6 +43,26 @@ class Hosts::RecentActivityTest < ActiveSupport::TestCase
     assert_equal [[host.id, "org/project0"]], SyncRepositoryWorker.jobs.map { |job| job["args"] }
   end
 
+  test "GitLab stops paging at 1,000 distinct active projects" do
+    host = create(:gitlab_host)
+    host.host_instance.stubs(:api_token).returns(nil)
+    url = "https://gitlab.com/api/v4/projects"
+    timestamp = Time.current.iso8601
+    11.times do |index|
+      projects = 100.times.map do |offset|
+        { path_with_namespace: "org/project#{index * 99 + offset}", last_activity_at: timestamp }
+      end
+      stub_request(:get, url).with(query: hash_including("page" => (index + 1).to_s))
+        .to_return(body: projects.to_json, headers: { "Content-Type" => "application/json" })
+    end
+
+    host.sync_recently_changed_repos_async
+
+    assert_equal 1_000, SyncRepositoryWorker.jobs.size
+    assert_equal [host.id, "org/project999"], SyncRepositoryWorker.jobs.last["args"]
+    assert_requested :get, %r{https://gitlab.com/api/v4/projects}, times: 11
+  end
+
   test "Gitea filters the boundary page and deduplicates names across pages" do
     host = create(:gitea_host)
     pages = [
