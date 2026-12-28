@@ -13,15 +13,16 @@ class ImportantDependencyRefreshTest < ActiveSupport::TestCase
     cutoff = Time.iso8601(ENV.fetch("BEFORE")).to_i
     @key = "repositories:dependency_refresh:critical:#{cutoff}"
     @other = "repositories:dependency_refresh:interesting:#{cutoff}"
-    REDIS.del(@key, @other)
+    REDIS.del(DependencyCleanupStatus::LATEST, @key, @other, "#{@key}:stats", "#{@other}:stats", "#{@key}:pending", "#{@other}:pending")
     SidekiqUniqueJobs.config.stubs(:lock_prefix).returns("refresh:#{SecureRandom.uuid}")
+    ImportantDependencyRefreshWorker.clear
     ParseDependenciesWorker.clear
     Sidekiq::Queue.stubs(:new).with("dependencies").returns(stub(size: 0, latency: 0))
   end
 
   teardown do
     %w[GROUP BEFORE LIMIT ENQUEUE].each { |key| ENV[key] = @env[key] }
-    REDIS.del(@key, @other)
+    REDIS.del(DependencyCleanupStatus::LATEST, @key, @other, "#{@key}:stats", "#{@other}:stats", "#{@key}:pending", "#{@other}:pending")
     ParseDependenciesWorker.clear
   end
 
@@ -75,6 +76,92 @@ class ImportantDependencyRefreshTest < ActiveSupport::TestCase
     assert_equal [[record.id]], ParseDependenciesWorker.jobs.pluck("args")
   ensure
     Sidekiq::Testing.server_middleware { |chain| chain.remove SidekiqUniqueJobs::Middleware::Server }
+  end
+
+  test "cleanup resumes critical first, skips completed parses and stops after other interesting repositories" do
+    critical, recent, other = create_list(:repository, 3, host: create(:github_host), private: false)
+    [critical, recent, other].each { |repo| create(:manifest, repository: repo) }
+    recent.update_column(:dependencies_parsed_at, Time.current)
+    REDIS.set(@key, critical.id - 1)
+    RepositoryImportance.expects(:sync_ids).with("critical", cursor: critical.id - 1, limit: 500).returns([critical.id, recent.id])
+    RepositoryImportance.expects(:sync_ids).with("interesting", cursor: 0, limit: 500).returns([other.id])
+    Sidekiq::Testing.server_middleware { |chain| chain.add SidekiqUniqueJobs::Middleware::Server }
+
+    task = Rake::Task["dependencies:cleanup_important"]
+    task.execute
+    ClickhouseClient.stubs(:from_env).returns(stub(query: [{ "remaining" => "1" }]))
+    assert_equal %w[scheduled waiting], cleanup_status.pluck("scan")
+    ImportantDependencyRefreshWorker.perform_one
+    assert_equal %w[finished scheduled], cleanup_status.pluck("scan")
+    assert_equal [[critical.id, true]], ParseDependenciesWorker.jobs.pluck("args")
+    assert_equal "done", REDIS.get(@key)
+    assert_nil REDIS.get(@other)
+    ImportantDependencyRefreshWorker.perform_one
+    assert_equal [[critical.id, true], [other.id, true]], ParseDependenciesWorker.jobs.pluck("args")
+    assert_equal "done", REDIS.get(@other)
+    assert_empty ImportantDependencyRefreshWorker.jobs
+    assert_equal %w[finished finished], cleanup_status.pluck("scan")
+
+    task.execute
+    ImportantDependencyRefreshWorker.drain
+    assert_equal 2, ParseDependenciesWorker.jobs.size
+  ensure
+    Sidekiq::Testing.server_middleware { |chain| chain.remove SidekiqUniqueJobs::Middleware::Server }
+  end
+
+  test "automatic cleanup retries the same cutoff and cursor after queue pressure" do
+    REDIS.set(@key, 123)
+    Sidekiq::Queue.stubs(:new).with("dependencies").returns(stub(size: 2000, latency: 0))
+    RepositoryImportance.expects(:sync_ids).never
+    Sidekiq::Testing.server_middleware { |chain| chain.add SidekiqUniqueJobs::Middleware::Server }
+    Rake::Task["dependencies:cleanup_important"].execute
+    ImportantDependencyRefreshWorker.perform_one
+    job = ImportantDependencyRefreshWorker.jobs.sole
+    assert_equal [Time.iso8601(ENV.fetch("BEFORE")).to_i, "critical"], job["args"]
+    assert_operator job.fetch("at"), :>, Time.now.to_f
+    assert_equal "123", REDIS.get(@key)
+    ClickhouseClient.stubs(:from_env).returns(stub(query: [{ "remaining" => "42" }]))
+    assert_equal ["paused", 0, 42], cleanup_status.first.values_at("scan", "scanned", "remaining_to_scan")
+  ensure
+    Sidekiq::Testing.server_middleware { |chain| chain.remove SidekiqUniqueJobs::Middleware::Server }
+    ImportantDependencyRefreshWorker.clear
+  end
+
+  def cleanup_status
+    lines = capture_io { Rake::Task["dependencies:cleanup_status"].execute }.first.lines
+    lines.grep(/^\{/).map { |line| JSON.parse(line) }
+  end
+
+  test "status counts only the scanned prefix and distinguishes successful parses from queued work" do
+    records = create_list(:repository, 2, host: create(:github_host), private: false)
+    records.each { |repo| create(:manifest, repository: repo) }
+    first, second = records.map(&:id)
+    RepositoryImportance.expects(:sync_ids).with("critical", cursor: 0, limit: 500).returns([first, second])
+    RepositoryImportance.expects(:sync_ids).with("critical", cursor: first, limit: 500).returns([second])
+    client = stub
+    ClickhouseClient.stubs(:from_env).returns(client)
+    client.stubs(:query).returns([{ "remaining" => "1" }])
+    Rake::Task["dependencies:cleanup_important"].execute
+    ENV["ENQUEUE"] = "1"
+    report
+    progress = cleanup_status.first
+    assert_equal ["running", 1, 1, 1, 0, 1], progress.values_at("scan", "scanned", "remaining_to_scan", "queued", "confirmed", "unconfirmed")
+    travel 11.minutes do
+      assert_equal "stalled", cleanup_status.first["scan"]
+    end
+
+    ENV["LIMIT"] = "100"
+    report
+    stub_request(:post, "#{PARSER_DOMAIN}/api/v1/jobs").with(query: { url: records.first.download_url })
+      .to_return(body: { status: "complete", results: { manifests: [] } }.to_json)
+    stub_request(:post, "#{PARSER_DOMAIN}/api/v1/jobs").with(query: { url: records.last.download_url })
+      .to_return(body: { status: "error" }.to_json)
+    ParseDependenciesWorker.drain
+    progress = cleanup_status.first
+    assert_equal ["finished", 2, 0, 2, 1, 1], progress.values_at("scan", "scanned", "remaining_to_scan", "queued", "confirmed", "unconfirmed")
+    assert_equal progress, cleanup_status.first
+  ensure
+    ImportantDependencyRefreshWorker.clear
   end
 
   test "a future cutoff cannot start a pass" do

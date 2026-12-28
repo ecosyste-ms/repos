@@ -9,13 +9,17 @@ class ImportantDependencyRefresh
     raise ArgumentError, "Invalid importance group" unless RepositoryImportance::SYNC_BATCHES.key?(group)
     raise ArgumentError, "BEFORE must be in the past" if before >= Time.current
 
-    key = "repositories:dependency_refresh:#{group}:#{before.to_i}"
-    cursor = REDIS.get(key)
+    progress = DependencyCleanupStatus.new(group, before.to_i)
+    cursor = REDIS.get(progress.key)
     return { group: group, before: before, complete: true, queued: [] } if cursor == "done"
 
     if enqueue
       queue = Sidekiq::Queue.new("dependencies")
-      return { paused: true } if queue.size >= 2_000 || queue.latency >= 10.minutes
+      if queue.size >= 2_000 || queue.latency >= 10.minutes
+        progress.pause
+        return { paused: true }
+      end
+      progress.verify
     end
 
     ids = RepositoryImportance.sync_ids(group, cursor: cursor.to_i, limit: SCAN_SIZE)
@@ -33,7 +37,9 @@ class ImportantDependencyRefresh
     queued = []
     if enqueue
       queued = candidates.select { |id| ParseDependenciesWorker.perform_async(id, true) }
-      REDIS.set(key, next_cursor || "done")
+      # A full candidate batch can stop partway through the ClickHouse page.
+      scanned = next_cursor ? ids.count { |id| id <= next_cursor } : ids.size
+      progress.record(next_cursor, scanned, queued)
     end
     { group: group, before: before, cursor: cursor.to_i, next_cursor: next_cursor, complete: next_cursor.nil?,
       candidates: candidates, queued: queued, not_queued: enqueue ? candidates - queued : [] }

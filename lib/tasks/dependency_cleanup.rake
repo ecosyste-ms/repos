@@ -32,6 +32,31 @@ namespace :dependencies do
     end
   end
 
+  desc "Start or resume one dependency cleanup pass for critical then other interesting repositories"
+  task cleanup_important: :environment do
+    before = Time.iso8601(ENV.fetch("BEFORE"))
+    raise ArgumentError, "BEFORE must be in the past" if before >= Time.current
+
+    ImportantDependencyRefreshWorker.perform_async(before.to_i, "critical")
+    DependencyCleanupStatus.new("critical", before.to_i).start
+    REDIS.set(DependencyCleanupStatus::LATEST, before.to_i)
+  end
+
+  desc "Show scan progress and check recent successful dependency parses"
+  task cleanup_status: :environment do
+    cutoff = REDIS.get(DependencyCleanupStatus::LATEST)
+    unless cutoff
+      puts "No dependency cleanup started"
+      next
+    end
+
+    puts "Dependency cleanup before #{Time.at(cutoff.to_i).utc.iso8601}"
+    %w[critical interesting].each do |group|
+      progress = DependencyCleanupStatus.new(group, cutoff.to_i)
+      puts JSON.generate(progress.report)
+    end
+  end
+
   desc 'Preview one batch of important repositories with manifests. Reuse the same ISO 8601 BEFORE cutoff for each batch of a pass. Set ENQUEUE=1 to submit'
   task refresh_important: :environment do
     options = {
