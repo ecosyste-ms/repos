@@ -59,7 +59,23 @@ class RepositoryCommitStatsRefreshTest < ActionDispatch::IntegrationTest
     assert_equal 'critical', SyncCommitStatsWorker.jobs.sole['queue']
   end
 
+  test 'ordinary lookups only enqueue updates once a week has passed' do
+    freeze_time do
+      @repository.update_column(:last_synced_at, 2.days.ago)
+      get api_v1_repositories_lookup_path(url: @repository.html_url)
+      assert_response :success
+      assert_equal @repository.full_name, response.parsed_body['full_name']
+      assert_empty UpdateRepositoryWorker.jobs
+
+      @repository.update_column(:last_synced_at, 1.week.ago)
+      get api_v1_repositories_lookup_path(url: @repository.html_url)
+      assert_response :success
+      assert_equal [@repository.id, false], UpdateRepositoryWorker.jobs.sole['args']
+    end
+  end
+
   test 'forced lookups queue their refresh on the critical queue' do
+    @repository.update_column(:last_synced_at, 2.days.ago)
     get api_v1_repositories_lookup_path(url: "https://github.com/#{@repository.full_name}", force: true)
     assert_response :success
 

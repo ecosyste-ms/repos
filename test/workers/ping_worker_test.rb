@@ -33,6 +33,7 @@ class PingWorkerTest < ActiveSupport::TestCase
       UpdateRepositoryWorker.new.perform(repository.id)
     end
 
+    assert_empty SyncRepositoryWorker.jobs
     assert_empty UpdateRepositoryWorker.jobs
   end
 

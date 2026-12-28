@@ -104,7 +104,7 @@ class Api::V1::RepositoriesController < Api::V1::ApplicationController
       if force
         @repository.sync_async(true)
       else
-        @repository.sync_async unless @repository.last_synced_at.present? && @repository.last_synced_at > 1.hour.ago
+        @repository.sync_async unless @repository.recently_synced?
       end
       render :show if stale?(@repository, public: true)
     else
