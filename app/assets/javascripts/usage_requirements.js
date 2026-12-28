@@ -18,7 +18,7 @@ document.addEventListener("focusin", async function (event) {
     if (input.dataset.source !== url.href) return
     for (const row of rows) {
       const count = row.dependents_count.toLocaleString()
-      input.list.append(new Option(count + (row.dependents_count === 1 ? " repository" : " repositories"), row.requirement))
+      input.list.append(new Option(`${row.requirement} (${count} total)`, row.requirement))
     }
   } catch {
     if (input.dataset.source === url.href) delete input.dataset.source

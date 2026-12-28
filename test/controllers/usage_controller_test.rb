@@ -89,7 +89,7 @@ class UsageControllerTest < ActionDispatch::IntegrationTest
     assert_response :success
     input = css_select("aside input[name=requirement]").sole
     assert_equal value, input["value"]
-    assert_equal api_v1_usage_requirements_path("npm", "@scope/ui"), input["data-requirements-url"]
+    assert_equal api_v1_usage_requirements_path("npm", "@scope/ui", clickhouse: true), input["data-requirements-url"]
     get css_select("a[href*='page=2']").first["href"]
     assert_response :success
     assert_select "#repository_#{repos.last.id}"

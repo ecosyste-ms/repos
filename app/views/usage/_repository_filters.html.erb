@@ -23,7 +23,7 @@
     <%= form.label :requirement, "Requirement", class: "form-label" %>
     <%= form.text_field :requirement, value: params[:requirement], placeholder: "Any requirement",
           class: "form-control", list: "usage-requirements", autocomplete: "off",
-          data: { requirements_url: api_v1_usage_requirements_path(@package_usage.ecosystem, @package_usage.name) } %>
+          data: { requirements_url: api_v1_usage_requirements_path(@package_usage.ecosystem, @package_usage.name, clickhouse: true) } %>
     <datalist id="usage-requirements"></datalist>
     <div class="form-text">Choose a common requirement or enter an exact match.</div>
   </div>
