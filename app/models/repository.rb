@@ -656,7 +656,7 @@ class Repository < ApplicationRecord
   end
 
   def ping_packages_async
-    PingPackagesWorker.perform_async(id)
+    PackagePings.enqueue(id)
   end
 
   def ping_packages
