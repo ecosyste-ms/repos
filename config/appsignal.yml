@@ -29,3 +29,4 @@ production:
     - Faraday::FollowRedirects::RedirectLimitReached
     - Octokit::Unauthorized
     - GithubRateLimitUnavailable
+    - ActionController::BadRequest
