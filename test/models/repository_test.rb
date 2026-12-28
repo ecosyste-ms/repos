@@ -1258,7 +1258,7 @@ class RepositoryTest < ActiveSupport::TestCase
 
       @repository.stubs(:ecosystem_connection).returns(conn)
 
-      @repository.parse_dependencies
+      assert_raises(Faraday::ServerError) { @repository.parse_dependencies }
 
       @repository.reload
       assert_equal 'existing-job-id', @repository.dependency_job_id

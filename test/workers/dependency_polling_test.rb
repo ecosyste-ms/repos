@@ -90,6 +90,78 @@ class DependencyPollingTest < ActiveSupport::TestCase
     ParseDependenciesWorker.perform_one
   end
 
+  test 'a fresh parse replaces an old job and polls the replacement under the same lock' do
+    record = create(:github_repository, dependency_job_id: 'old', fork: true)
+    manifest = create(:manifest, repository: record, ecosystem: 'npm', filepath: 'yarn.lock', kind: 'lockfile', sha: nil)
+    create(:dependency, repository: record, manifest: manifest, package_name: 'base62')
+    submit = stub_request(:post, "#{PARSER_DOMAIN}/api/v1/jobs").with(query: { url: record.download_url })
+      .to_return(body: { status: 'queued', id: 'replacement' }.to_json)
+    file = { path: 'yarn.lock', ecosystem: 'npm', kind: 'lockfile', dependencies: [{ name: 'other' }] }
+    stub_request(:get, "#{PARSER_DOMAIN}/api/v1/jobs/replacement")
+      .to_return(body: { status: 'complete', results: { manifests: [file] } }.to_json)
+
+    assert ParseDependenciesWorker.perform_async(record.id, true)
+    assert_not record.parse_dependencies_async
+    ParseDependenciesWorker.perform_one
+    assert_equal 'replacement', record.reload.dependency_job_id
+    assert_equal [record.id], ParseDependenciesWorker.jobs.sole['args']
+    assert_not ParseDependenciesWorker.perform_async(record.id, true)
+    ParseDependenciesWorker.perform_one
+    assert_requested submit, times: 1
+    assert_equal ['other'], manifest.dependencies.reload.pluck(:package_name)
+    assert_nil record.reload.dependency_job_id
+  end
+
+  test 'a transient submission or poll failure retries without recording a successful parse' do
+    record = create(:github_repository, dependencies_parsed_at: 1.month.ago)
+    before = record.reload.dependencies_parsed_at
+    stub_request(:post, "#{PARSER_DOMAIN}/api/v1/jobs").with(query: { url: record.download_url })
+      .to_return(status: 429).then.to_return(body: { id: 'submitted', status: 'queued' }.to_json)
+    stub_request(:get, "#{PARSER_DOMAIN}/api/v1/jobs/submitted")
+      .to_return(status: 503).then.to_return(body: { status: 'error' }.to_json)
+
+    record.parse_dependencies_async
+    2.times do
+      job = ParseDependenciesWorker.jobs.sole.deep_dup
+      assert_raises(Faraday::ServerError) { ParseDependenciesWorker.perform_one }
+      ParseDependenciesWorker.process_job(job)
+    end
+    assert_nil record.reload.dependency_job_id
+    assert_equal before, record.dependencies_parsed_at
+    assert_empty ParseDependenciesWorker.jobs
+  end
+
+  test 'a late response cannot replace a newer job' do
+    record = create(:github_repository, dependency_job_id: 'old')
+    stub_request(:get, "#{PARSER_DOMAIN}/api/v1/jobs/old").to_return do
+      record.update_column(:dependency_job_id, 'new')
+      { body: { status: 'complete', results: { manifests: [] } }.to_json }
+    end
+    record.parse_dependencies_async
+    ParseDependenciesWorker.perform_one
+    assert_equal 'new', record.reload.dependency_job_id
+    assert_nil record.dependencies_parsed_at
+  end
+
+  test 'failed files keep previous dependencies while valid files update' do
+    record = create(:github_repository, dependency_job_id: 'partial', dependencies_parsed_at: 1.month.ago)
+    before = record.reload.dependencies_parsed_at
+    manifest = create(:manifest, repository: record, ecosystem: 'npm', filepath: 'package.json')
+    create(:dependency, repository: record, manifest: manifest, package_name: 'keep')
+    files = [
+      { path: 'package.json', ecosystem: 'npm', kind: 'manifest', success: false, dependencies: [] },
+      { path: 'yarn.lock', ecosystem: 'npm', kind: 'lockfile', success: true, dependencies: [{ name: 'added' }] }
+    ]
+    stub_request(:get, "#{PARSER_DOMAIN}/api/v1/jobs/partial")
+      .to_return(body: { status: 'complete', results: { manifests: files } }.to_json)
+
+    record.parse_dependencies_async
+    ParseDependenciesWorker.perform_one
+    assert_nil record.reload.dependency_job_id
+    assert_equal before, record.dependencies_parsed_at
+    assert_equal %w[added keep], Dependency.where(repository_id: record.id).pluck(:package_name).sort
+  end
+
   def stub_pending_poll(record)
     id = record.dependency_job_id
     stub_request(:get, "#{PARSER_DOMAIN}/api/v1/jobs/#{id}")

@@ -300,56 +300,53 @@ class Repository < ApplicationRecord
     ParseDependenciesWorker.perform_async(id)
   end
 
-  def parse_dependencies(&on_pending)
+  def parse_dependencies(fresh: false, &on_pending)
     connection = ecosystem_connection(PARSER_DOMAIN)
-
-    res = if dependency_job_id
-      connection.get("/api/v1/jobs/#{dependency_job_id}")
-    else
-      connection.post("/api/v1/jobs?url=#{CGI.escape(download_url)}")
+    response = connection.get("/api/v1/jobs/#{dependency_job_id}") if dependency_job_id && !fresh
+    if !response || response.status == 404
+      response = connection.post("/api/v1/jobs?url=#{CGI.escape(download_url)}")
     end
 
-    if res.status == 404 && dependency_job_id.present?
-      update_column(:dependency_job_id, nil)
-      res = connection.post("/api/v1/jobs?url=#{CGI.escape(download_url)}")
+    if [408, 429].include?(response.status) || response.status >= 500
+      raise Faraday::ServerError, "Parser returned HTTP #{response.status}"
     end
+    return unless response.success?
 
-    if res.success?
-      json = Oj.load(res.body)
-      record_dependency_parsing(json, &on_pending)
-    end
+    record_dependency_parsing(Oj.load(response.body), &on_pending)
   end
 
   def record_dependency_parsing(json)
-    if ["complete", "error"].include?(json["status"])
-      if json["status"] == "complete"
-        transaction do
-          lock!
-          new_manifests = json["results"].to_h.with_indifferent_access["manifests"]
-          changed = usage_updated_at.nil?
+    expected_job = dependency_job_id
+    result = with_lock do
+      # A different worker may have replaced this job during the HTTP request.
+      next unless dependency_job_id == expected_job
 
-          if new_manifests.blank?
-            manifest_ids = manifests.pluck(:id)
-            changed ||= manifest_ids.any?
-            Dependency.where(manifest_id: manifest_ids).delete_all if manifest_ids.any?
-            manifests.delete_all
-          else
-            new_manifests.each { |m| changed = sync_manifest(m) || changed }
-            changed = delete_old_manifests(new_manifests).to_i.positive? || changed
-          end
-          now = Time.current
-          attributes = {dependencies_parsed_at: now, dependency_job_id: nil}
-          attributes[:usage_updated_at] = now if changed
-          update!(attributes)
-        end
+      case json.fetch("status")
+      when "error"
+        update_column(:dependency_job_id, nil)
+      when "complete"
+        files = json.dig("results", "manifests")
+        raise ArgumentError, "Missing Parser manifests" unless files.is_a?(Array)
+
+        manifests = files.map(&:with_indifferent_access)
+        changed = usage_updated_at.nil?
+        parsed = manifests.select { |file| file[:success] != false && file[:dependencies].is_a?(Array) }
+        parsed.each { |file| changed = sync_manifest(file) || changed }
+        changed = delete_old_manifests(manifests).to_i.positive? || changed
+        now = Time.current
+        attributes = {dependency_job_id: nil}
+        attributes[:dependencies_parsed_at] = now if parsed.size == manifests.size
+        attributes[:usage_updated_at] = now if changed
+        update!(attributes)
       else
-        update_columns(dependencies_parsed_at: Time.current, dependency_job_id: nil)
+        job_id = json.fetch("id")
+        update_column(:dependency_job_id, job_id) if dependency_job_id != job_id
+        next :pending
       end
-    else
-      update_column(:dependency_job_id, json["id"]) if dependency_job_id != json["id"]
-      return yield if block_given?
-      ParseDependenciesWorker.perform_in(10.minutes, id)
     end
+    return unless result == :pending
+
+    block_given? ? yield : ParseDependenciesWorker.perform_in(10.minutes, id)
   end
 
   def enqueue_usage_update
