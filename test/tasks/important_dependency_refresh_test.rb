@@ -5,7 +5,8 @@ class ImportantDependencyRefreshTest < ActiveSupport::TestCase
   setup do
     Rails.application.load_tasks unless Rake::Task.task_defined?("dependencies:refresh_important")
     @task = Rake::Task["dependencies:refresh_important"]
-    @env = ENV.slice("GROUP", "BEFORE", "LIMIT", "ENQUEUE")
+    @env = ENV.slice("GROUP", "BEFORE", "LIMIT", "ENQUEUE", "DEPENDENCY_CLEANUP_INTERVAL")
+    ENV.delete("DEPENDENCY_CLEANUP_INTERVAL")
     ENV.delete("ENQUEUE")
     ENV.delete("GROUP")
     ENV["BEFORE"] = 1.day.ago.iso8601
@@ -21,7 +22,7 @@ class ImportantDependencyRefreshTest < ActiveSupport::TestCase
   end
 
   teardown do
-    %w[GROUP BEFORE LIMIT ENQUEUE].each { |key| ENV[key] = @env[key] }
+    %w[GROUP BEFORE LIMIT ENQUEUE DEPENDENCY_CLEANUP_INTERVAL].each { |key| ENV[key] = @env[key] }
     REDIS.del(DependencyCleanupStatus::LATEST, @key, @other, "#{@key}:stats", "#{@other}:stats", "#{@key}:pending", "#{@other}:pending")
     ParseDependenciesWorker.clear
   end
@@ -91,7 +92,10 @@ class ImportantDependencyRefreshTest < ActiveSupport::TestCase
     task.execute
     ClickhouseClient.stubs(:from_env).returns(stub(query: [{ "remaining" => "1" }]))
     assert_equal %w[scheduled waiting], cleanup_status.pluck("scan")
-    ImportantDependencyRefreshWorker.perform_one
+    freeze_time do
+      ImportantDependencyRefreshWorker.perform_one
+      assert_equal 40.seconds.from_now.to_f, ImportantDependencyRefreshWorker.jobs.sole.fetch("at")
+    end
     assert_equal %w[finished scheduled], cleanup_status.pluck("scan")
     assert_equal [[critical.id, true]], ParseDependenciesWorker.jobs.pluck("args")
     assert_equal "done", REDIS.get(@key)
@@ -115,16 +119,31 @@ class ImportantDependencyRefreshTest < ActiveSupport::TestCase
     RepositoryImportance.expects(:sync_ids).never
     Sidekiq::Testing.server_middleware { |chain| chain.add SidekiqUniqueJobs::Middleware::Server }
     Rake::Task["dependencies:cleanup_important"].execute
-    ImportantDependencyRefreshWorker.perform_one
+    ENV["DEPENDENCY_CLEANUP_INTERVAL"] = "90"
+    freeze_time do
+      ImportantDependencyRefreshWorker.perform_one
+      assert_equal 90.seconds.from_now.to_f, ImportantDependencyRefreshWorker.jobs.sole.fetch("at")
+    end
     job = ImportantDependencyRefreshWorker.jobs.sole
     assert_equal [Time.iso8601(ENV.fetch("BEFORE")).to_i, "critical"], job["args"]
-    assert_operator job.fetch("at"), :>, Time.now.to_f
     assert_equal "123", REDIS.get(@key)
     ClickhouseClient.stubs(:from_env).returns(stub(query: [{ "remaining" => "42" }]))
     assert_equal ["paused", 0, 42], cleanup_status.first.values_at("scan", "scanned", "remaining_to_scan")
   ensure
     Sidekiq::Testing.server_middleware { |chain| chain.remove SidekiqUniqueJobs::Middleware::Server }
     ImportantDependencyRefreshWorker.clear
+  end
+
+  test "invalid cleanup intervals use the default delay" do
+    ImportantDependencyRefresh.stubs(:run).returns(paused: true)
+    freeze_time do
+      %w[0 -1 invalid].each do |value|
+        ENV["DEPENDENCY_CLEANUP_INTERVAL"] = value
+        ImportantDependencyRefreshWorker.new.perform(1.day.ago.to_i, "interesting")
+        assert_equal 40.seconds.from_now.to_f, ImportantDependencyRefreshWorker.jobs.sole.fetch("at")
+        ImportantDependencyRefreshWorker.clear
+      end
+    end
   end
 
   def cleanup_status
