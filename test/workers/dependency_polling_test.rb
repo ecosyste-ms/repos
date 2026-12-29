@@ -3,12 +3,14 @@ require 'test_helper'
 class DependencyPollingTest < ActiveSupport::TestCase
   setup do
     SidekiqUniqueJobs.config.stubs(:lock_prefix).returns("polling:#{SecureRandom.uuid}")
+    REDIS.del("repositories:pending_dependencies:cursor")
     ParseDependenciesWorker.clear
     ParseTagDependenciesWorker.clear
     Sidekiq::Testing.server_middleware { |chain| chain.add SidekiqUniqueJobs::Middleware::Server }
   end
 
   teardown do
+    REDIS.del("repositories:pending_dependencies:cursor")
     Sidekiq::Testing.server_middleware { |chain| chain.remove SidekiqUniqueJobs::Middleware::Server }
   end
 
@@ -171,15 +173,81 @@ class DependencyPollingTest < ActiveSupport::TestCase
     assert_nil repo.dependencies_parsed_at
   end
 
-  test 'an inconclusive sync leaves the expired job for recovery' do
-    repo = create(:github_repository, dependency_job_id: 'old')
-    stub_request(:get, "#{PARSER_DOMAIN}/api/v1/jobs/old").to_return(status: 404)
-    Hosts::Github.any_instance.expects(:fetch_repository).returns(nil)
+  test 'a sweep advances past cooled-down jobs and wraps after reaching the last repository' do
+    host = create(:github_host)
+    first = create(:repository, host: host, dependency_job_id: SecureRandom.uuid)
+    later = create(:repository, host: host, dependency_job_id: SecureRandom.uuid, id: first.id + 1_000_000)
+    key = Repository.dependency_recovery_key(first.dependency_job_id)
+    REDIS.set(key, 1, ex: 60)
+
+    Repository.parse_dependencies_async
+    assert_empty ParseDependenciesWorker.jobs
+    Repository.parse_dependencies_async
+    assert_equal [later.id, false, later.dependency_job_id], ParseDependenciesWorker.jobs.sole['args']
+    REDIS.del(key)
+    Repository.parse_dependencies_async
+    assert_equal [later.id, first.id], ParseDependenciesWorker.jobs.map { |job| job['args'].first }
+  ensure
+    REDIS.del(key) if key
+  end
+
+  test 'inconclusive recovery backs off for this job and keeps the reparse pending' do
+    job_id = SecureRandom.uuid
+    repo = create(:github_repository, dependency_job_id: job_id)
+    key = Repository.dependency_recovery_key(job_id)
+    poll = stub_request(:get, "#{PARSER_DOMAIN}/api/v1/jobs/#{job_id}").to_return(status: 404)
+    Hosts::Github.any_instance.expects(:fetch_repository).once.returns(nil)
 
     repo.parse_dependencies_async
     ParseDependenciesWorker.perform_one
-    assert_equal 'old', repo.reload.dependency_job_id
+    assert_equal job_id, repo.reload.dependency_job_id
     assert_nil repo.dependencies_parsed_at
+    assert_in_delta 1.day.to_i, REDIS.ttl(key), 5
+    Repository.parse_dependencies_async
+    assert_empty ParseDependenciesWorker.jobs
+    assert_requested poll, times: 1
+
+    repo.update_column(:dependency_job_id, 'replacement')
+    Repository.parse_dependencies_async
+    assert_equal [repo.id, false, 'replacement'], ParseDependenciesWorker.jobs.sole['args']
+  ensure
+    REDIS.del(key) if key
+  end
+
+  test 'a scheduled sweep does not block a real parse after inline completion' do
+    repo = create(:github_repository, dependency_job_id: 'old')
+    Repository.parse_dependencies_async
+    repo.update_column(:dependency_job_id, nil)
+    assert repo.parse_dependencies_async
+    assert_not repo.parse_dependencies_async
+    ParseDependenciesWorker.perform_one
+    assert_equal [repo.id], ParseDependenciesWorker.jobs.sole['args']
+  end
+
+  test 'a scheduled sweep neither delays a fresh poll nor polls its replacement' do
+    repo = create(:github_repository, dependency_job_id: 'old')
+    Repository.parse_dependencies_async
+    assert ParseDependenciesWorker.perform_async(repo.id, true)
+    stub_request(:post, "#{PARSER_DOMAIN}/api/v1/jobs").with(query: { url: repo.download_url })
+      .to_return(body: { status: 'queued', id: 'new' }.to_json)
+    ParseDependenciesWorker.jobs.reverse!
+    ParseDependenciesWorker.perform_one
+    ParseDependenciesWorker.perform_one
+    assert_equal 'new', repo.reload.dependency_job_id
+    assert_in_delta 30.seconds.from_now.to_f, ParseDependenciesWorker.jobs.sole.fetch('at'), 2
+  end
+
+  test 'overlapping 404s submit only one replacement' do
+    repo = create(:github_repository, dependency_job_id: 'old', last_synced_at: Time.current)
+    stub_request(:get, "#{PARSER_DOMAIN}/api/v1/jobs/old").to_return(status: 404)
+    submit = stub_request(:post, "#{PARSER_DOMAIN}/api/v1/jobs").with(query: { url: repo.download_url }).to_return do
+      assert_equal :deferred, repo.parse_dependencies
+      { body: { status: 'queued', id: 'new' }.to_json }
+    end
+    Repository.parse_dependencies_async
+    ParseDependenciesWorker.perform_one
+    assert_requested submit, times: 1
+    assert_equal 'new', repo.reload.dependency_job_id
   end
 
   test 'a late 404 does not restart a completed parse' do
@@ -292,10 +360,10 @@ class DependencyPollingTest < ActiveSupport::TestCase
 
     freeze_time do
       Repository.parse_dependencies_async
-      polls, scheduled = ParseDependenciesWorker.jobs.partition { |job| job['args'].last == true }
+      polls, scheduled = ParseDependenciesWorker.jobs.partition { |job| job['args'].size == 3 }
       assert_equal pending.map(&:id).sort, polls.map { |job| job['args'].first }.sort
       assert_equal [Time.now.to_f, 7.5.minutes.from_now.to_f], polls.pluck('at')
-      assert_not pending.first.parse_dependencies_async
+      assert_not ParseDependenciesWorker.perform_async(*polls.first['args'])
       pending.each { |repo| repo.update_column(:dependency_job_id, nil) }
       2.times { ParseDependenciesWorker.perform_one }
       assert_equal missing.map { |repo| [repo.id] }, scheduled.pluck('args')
