@@ -7,6 +7,15 @@ class Hosts::GithubTest < ActiveSupport::TestCase
     @repository = create(:repository, host: @host, full_name: 'testuser/testrepo', owner: 'testuser')
   end
 
+  test 'repository sync makes at most six requests on persistent GitHub timeouts' do
+    @repository.update_column(:uuid, '140')
+    Faraday::Retry::Middleware.any_instance.stubs(:sleep)
+    request = stub_request(:get, "https://api.github.com/repositories/140").to_timeout
+
+    assert_raises(Faraday::TimeoutError) { UpdateRepositoryWorker.new.perform(@repository.id) }
+    assert_requested request, times: 6
+  end
+
   context 'fetch_releases' do
     should 'fetch releases with manual pagination' do
       release = OpenStruct.new(
