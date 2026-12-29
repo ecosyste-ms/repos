@@ -186,9 +186,20 @@ class Repository < ApplicationRecord
       .where("id > ?", cursor).order(:id).limit(2000).pluck(:id)
     if ids.any?
       cooldowns = REDIS.mget(*ids.map { |id| "repositories:dependency_failure:#{id}" })
-      ids.zip(cooldowns).each { |id, failed| ParseDependenciesWorker.perform_async(id) unless failed }
+      eligible = ids.zip(cooldowns).filter_map { |id, failed| id unless failed }
+      schedule_missing_dependencies(eligible) if eligible.any?
     end
     REDIS.set(key, ids.size == 2000 ? ids.last : 0)
+  end
+
+  def self.schedule_missing_dependencies(ids)
+    start = Time.now.to_f
+    interval = 15.minutes.to_f / ids.size
+    Sidekiq::Client.push_bulk(
+      'class' => ParseDependenciesWorker,
+      'args' => ids.map { |id| [id] },
+      'at' => ids.each_index.map { |i| start + i * interval }
+    )
   end
 
   def self.download_tags_async
