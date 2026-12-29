@@ -15,6 +15,11 @@ class ImportantDependencyRefreshWorker
         DependencyCleanupStatus.new(group, cutoff).start
       end
     end
-    self.class.perform_in(1.minute, cutoff, group)
+    self.class.perform_in(cleanup_interval, cutoff, group)
+  end
+
+  def cleanup_interval
+    seconds = Integer(ENV["DEPENDENCY_CLEANUP_INTERVAL"], 10, exception: false)
+    seconds&.positive? ? seconds : 40
   end
 end
