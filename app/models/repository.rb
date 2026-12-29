@@ -178,7 +178,7 @@ class Repository < ApplicationRecord
   end
 
   def self.parse_dependencies_async
-    Repository.where.not(dependency_job_id: nil).limit(2000).select("id, dependencies_parsed_at").each(&:parse_dependencies_async)
+    schedule_pending_dependency_polls
     return if Sidekiq::Queue.new("dependencies").size > 2_000
     key = "repositories:missing_dependencies:cursor"
     cursor = REDIS.get(key).to_i
@@ -187,18 +187,40 @@ class Repository < ApplicationRecord
     if ids.any?
       cooldowns = REDIS.mget(*ids.map { |id| "repositories:dependency_failure:#{id}" })
       eligible = ids.zip(cooldowns).filter_map { |id, failed| id unless failed }
-      schedule_missing_dependencies(eligible) if eligible.any?
+      schedule_dependency_sweep(eligible.map { |id| [id] })
     end
     REDIS.set(key, ids.size == 2000 ? ids.last : 0)
   end
 
-  def self.schedule_missing_dependencies(ids)
+  def self.schedule_pending_dependency_polls
+    key = "repositories:pending_dependencies:cursor"
+    cursor = REDIS.get(key).to_i
+    # Bound the scan when pending jobs are sparse.
+    last_id = maximum(:id).to_i
+    upper = [cursor + 1_000_000, last_id].min
+    rows = not_removed.where(private: [false, nil], id: (cursor + 1)..upper)
+      .where.not(dependency_job_id: nil).order(:id).limit(2000).pluck(:id, :dependency_job_id)
+    if rows.any?
+      cooldowns = REDIS.mget(*rows.map { |_, job| dependency_recovery_key(job) })
+      schedule_dependency_sweep(rows.zip(cooldowns).filter_map { |(id, job), skip| [id, false, job] unless skip })
+    end
+    scanned = rows.size == 2000 ? rows.last.first : upper
+    REDIS.set(key, scanned >= last_id ? 0 : scanned)
+  end
+
+  def self.dependency_recovery_key(job)
+    "repositories:dependency_recovery:#{job}"
+  end
+
+  def self.schedule_dependency_sweep(args)
+    return if args.empty?
+
     start = Time.now.to_f
-    interval = 15.minutes.to_f / ids.size
+    interval = 15.minutes.to_f / args.size
     Sidekiq::Client.push_bulk(
       'class' => ParseDependenciesWorker,
-      'args' => ids.map { |id| [id] },
-      'at' => ids.each_index.map { |i| start + i * interval }
+      'args' => args,
+      'at' => args.each_index.map { |i| start + i * interval }
     )
   end
 
@@ -339,15 +361,44 @@ class Repository < ApplicationRecord
     # Retire the old job before posting so a concurrent poll cannot apply its results.
     with_lock { update_column(:dependency_job_id, nil) if dependency_job_id } if fresh
     response = connection.get("/api/v1/jobs/#{dependency_job_id}") if dependency_job_id
-    if !response || response.status == 404
-      response = connection.post("/api/v1/jobs?url=#{CGI.escape(download_url)}")
+    if response&.status == 404
+      # A sweep and a regular poll can discover the same expired job.
+      key = Repository.dependency_recovery_key(dependency_job_id)
+      acquired = REDIS.set(key, 1, nx: true, ex: 5.minutes.to_i)
+      return :deferred unless acquired
+
+      recovery = recover_expired_dependency_job
+      return :deferred unless recovery == :ready
+      response = nil
     end
+    response ||= connection.post("/api/v1/jobs?url=#{CGI.escape(download_url)}")
 
     if [408, 429].include?(response.status) || response.status >= 500
       raise Faraday::ServerError, "Parser returned HTTP #{response.status}"
     end
     payload = response.success? ? Oj.load(response.body) : { "status" => "error" }
     record_dependency_parsing(payload, &on_pending)
+  ensure
+    if acquired
+      recovery == :inconclusive ? REDIS.expire(key, 1.day.to_i) : REDIS.del(key)
+    end
+  end
+
+  def recover_expired_dependency_job
+    expired = dependency_job_id
+    current = Repository.find_by(id: id, dependency_job_id: expired)
+    return :superseded unless current
+
+    current.sync unless current.status == 'Removed' || current.private?
+    return :superseded unless reload.dependency_job_id == expired
+    @owner_record = nil
+
+    if status == 'Removed' || private? || !host || owner_record&.hidden?
+      Repository.where(id: id, dependency_job_id: expired).update_all(dependency_job_id: nil)
+      return :unavailable
+    end
+
+    recently_synced? ? :ready : :inconclusive
   end
 
   def record_dependency_parsing(json)
