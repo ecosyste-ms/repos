@@ -399,6 +399,8 @@ class Repository < ApplicationRecord
     end
 
     recently_synced? ? :ready : :inconclusive
+  rescue Faraday::TimeoutError, Faraday::ConnectionFailed
+    :inconclusive
   end
 
   def record_dependency_parsing(json)
