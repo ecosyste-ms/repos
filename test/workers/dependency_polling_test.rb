@@ -217,6 +217,27 @@ class DependencyPollingTest < ActiveSupport::TestCase
     assert_empty ParseDependenciesWorker.jobs
   end
 
+  test 'missing dependency sweep spreads new parses across the interval and polls pending jobs immediately' do
+    cursor = "repositories:missing_dependencies:cursor"
+    host = create(:github_host)
+    pending = create(:repository, host: host, dependency_job_id: SecureRandom.uuid)
+    missing = 3.times.map { |i| create(:repository, host: host, full_name: "org/missing#{i}", status: nil, fork: false) }
+    keys = missing.map { |repo| "repositories:dependency_failure:#{repo.id}" }
+    REDIS.del(cursor, *keys)
+    Sidekiq::Queue.stubs(:new).with('dependencies').returns(stub(size: 0))
+
+    freeze_time do
+      Repository.parse_dependencies_async
+      immediate, scheduled = ParseDependenciesWorker.jobs.partition { |job| !job['at'] }
+      assert_equal [[pending.id]], immediate.pluck('args')
+      assert_equal missing.map { |repo| [repo.id] }, scheduled.pluck('args')
+      assert_equal [Time.now, 5.minutes.from_now, 10.minutes.from_now].map(&:to_f), scheduled.pluck('at')
+      assert_not missing.last.parse_dependencies_async
+    end
+  ensure
+    REDIS.del(cursor)
+  end
+
   test 'missing dependency sweep defers first failures and still queues other repositories' do
     host = create(:github_host)
     failed, partial, other = 3.times.map { |i| create(:repository, host: host, full_name: "org/repo#{i}", status: nil, fork: false) }
