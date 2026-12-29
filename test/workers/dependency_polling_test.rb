@@ -191,7 +191,7 @@ class DependencyPollingTest < ActiveSupport::TestCase
     REDIS.del(key) if key
   end
 
-  [Faraday::TimeoutError, Faraday::ConnectionFailed].each do |error|
+  [Faraday::TimeoutError, Faraday::ConnectionFailed, Faraday::SSLError].each do |error|
     test "expired job recovery backs off after a forge #{error}" do
       job_id = SecureRandom.uuid
       host = create(:host, kind: 'gitlab', url: 'https://forge.example.org')
@@ -209,6 +209,25 @@ class DependencyPollingTest < ActiveSupport::TestCase
     ensure
       REDIS.del(key) if key
     end
+  end
+
+  test 'expired job recovery respects the forge retry delay without starting a cooldown' do
+    job_id = SecureRandom.uuid
+    host = create(:host, kind: 'gitlab', url: 'https://limited.example.org')
+    repo = create(:repository, host: host, uuid: '140', dependency_job_id: job_id, last_synced_at: 2.months.ago)
+    stub_request(:get, "#{PARSER_DOMAIN}/api/v1/jobs/#{job_id}").to_return(status: 404)
+    lookup = stub_request(:get, "#{host.url}/api/v4/projects/140?license=true")
+      .to_return(status: 429, headers: { 'Retry-After' => '120' })
+
+    worker = ParseDependenciesWorker.new
+    error = assert_raises(GitlabRateLimit::TooManyRequests) { worker.perform(repo.id, false, job_id) }
+    assert_in_delta 120, error.retry_after, 1
+    assert_raises(GitlabRateLimit::Deferred) { worker.perform(repo.id, false, job_id) }
+    assert_requested lookup, times: 1
+    assert_not REDIS.exists?(Repository.dependency_recovery_key(job_id))
+    assert_equal job_id, repo.reload.dependency_job_id
+  ensure
+    REDIS.del("gitlab_rate_limit:#{Rails.env}:limited.example.org")
   end
 
   test 'a Parser timeout after recovery still raises for retry' do

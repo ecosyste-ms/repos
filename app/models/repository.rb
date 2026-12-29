@@ -399,7 +399,8 @@ class Repository < ApplicationRecord
     end
 
     recently_synced? ? :ready : :inconclusive
-  rescue Faraday::TimeoutError, Faraday::ConnectionFailed
+  rescue Faraday::TimeoutError, Faraday::ConnectionFailed, Faraday::SSLError => error
+    Rails.logger.info("Dependency recovery deferred for one day repository_id=#{id} host_id=#{host_id} error=#{error.class}")
     :inconclusive
   end
 
