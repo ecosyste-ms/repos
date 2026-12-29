@@ -1221,8 +1221,8 @@ class RepositoryTest < ActiveSupport::TestCase
       @repository = FactoryBot.create(:repository, host: @host, full_name: 'test/repo', owner: 'test')
     end
 
-    should 'clear dependency_job_id and start new job when 404 is returned' do
-      @repository.update_column(:dependency_job_id, 'old-job-id')
+    should 'replace a missing job for a recently synced repository' do
+      @repository.update_columns(dependency_job_id: 'old-job-id', last_synced_at: Time.current)
 
       first_response = mock('first_response')
       first_response.stubs(:status).returns(404)

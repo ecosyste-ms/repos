@@ -178,7 +178,8 @@ class Repository < ApplicationRecord
   end
 
   def self.parse_dependencies_async
-    Repository.where.not(dependency_job_id: nil).limit(2000).select("id, dependencies_parsed_at").each(&:parse_dependencies_async)
+    pending = not_removed.where(private: [false, nil]).where.not(dependency_job_id: nil).limit(2000).pluck(:id)
+    schedule_dependency_sweep(pending.map { |id| [id, false, true] })
     return if Sidekiq::Queue.new("dependencies").size > 2_000
     key = "repositories:missing_dependencies:cursor"
     cursor = REDIS.get(key).to_i
@@ -187,18 +188,20 @@ class Repository < ApplicationRecord
     if ids.any?
       cooldowns = REDIS.mget(*ids.map { |id| "repositories:dependency_failure:#{id}" })
       eligible = ids.zip(cooldowns).filter_map { |id, failed| id unless failed }
-      schedule_missing_dependencies(eligible) if eligible.any?
+      schedule_dependency_sweep(eligible.map { |id| [id] })
     end
     REDIS.set(key, ids.size == 2000 ? ids.last : 0)
   end
 
-  def self.schedule_missing_dependencies(ids)
+  def self.schedule_dependency_sweep(args)
+    return if args.empty?
+
     start = Time.now.to_f
-    interval = 15.minutes.to_f / ids.size
+    interval = 15.minutes.to_f / args.size
     Sidekiq::Client.push_bulk(
       'class' => ParseDependenciesWorker,
-      'args' => ids.map { |id| [id] },
-      'at' => ids.each_index.map { |i| start + i * interval }
+      'args' => args,
+      'at' => args.each_index.map { |i| start + i * interval }
     )
   end
 
@@ -340,6 +343,7 @@ class Repository < ApplicationRecord
     with_lock { update_column(:dependency_job_id, nil) if dependency_job_id } if fresh
     response = connection.get("/api/v1/jobs/#{dependency_job_id}") if dependency_job_id
     if !response || response.status == 404
+      return :deferred if response && !recover_expired_dependency_job
       response = connection.post("/api/v1/jobs?url=#{CGI.escape(download_url)}")
     end
 
@@ -348,6 +352,24 @@ class Repository < ApplicationRecord
     end
     payload = response.success? ? Oj.load(response.body) : { "status" => "error" }
     record_dependency_parsing(payload, &on_pending)
+  end
+
+  def recover_expired_dependency_job
+    expired = dependency_job_id
+    current = Repository.find_by(id: id, dependency_job_id: expired)
+    return false unless current
+
+    current.sync unless current.status == 'Removed' || current.private?
+    return false unless reload.dependency_job_id == expired
+    @owner_record = nil
+
+    if status == 'Removed' || private? || !host || owner_record&.hidden?
+      Repository.where(id: id, dependency_job_id: expired).update_all(dependency_job_id: nil)
+      return false
+    end
+
+    # An inconclusive forge lookup leaves the job for a later sweep.
+    recently_synced?
   end
 
   def record_dependency_parsing(json)
