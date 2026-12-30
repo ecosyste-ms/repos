@@ -135,8 +135,10 @@ module Hosts
     end
 
     def get_file_list(repository)
-      tree = api_client.tree(repository.full_name, repository.default_branch, recursive: true).tree
-      tree.select { |item| item.type == "blob" }.map { |file| file.path }
+      path = "#{Octokit::Repository.path(repository.full_name)}/git/trees/#{repository.default_branch}"
+      # Read paths without building a Sawyer resource for every entry.
+      response = api_client.agent.call(:get, Addressable::URI.parse(path).normalize.to_s, query: { recursive: true })
+      JSON.parse(response.body).fetch("tree").filter_map { |entry| entry["path"] if entry["type"] == "blob" }
     rescue *IGNORABLE_EXCEPTIONS, Octokit::NotFound, Octokit::RepositoryUnavailable, Octokit::UnavailableForLegalReasons
       nil
     end
