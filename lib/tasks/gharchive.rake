@@ -18,14 +18,13 @@ namespace :gharchive do
 
   desc "Import recent push and release events from GHArchive"
   task import_recent: :environment do
+    end_time = 2.hours.ago.utc
     CronLock.acquire("gharchive:import_recent", ttl: 2.hours) do
       Rails.logger = Logger.new(STDOUT)
 
       importer = GharchiveImporter.new
-      now = Time.current.utc
 
       # Import last 24 hours with a 2-hour delay for data availability
-      end_time = now - 2.hours
       start_time = end_time - 24.hours
 
       puts "Importing from #{start_time} to #{end_time}"
@@ -44,8 +43,12 @@ namespace :gharchive do
         end
       end
     end
+
+    if ENV['OPENDIGGER_ENABLED'] == 'true'
+      Rake::Task['opendigger:import'].invoke(end_time.to_date.iso8601, end_time.hour.to_s)
+    end
   end
-  
+
   desc "Import a specific hour from GHArchive"
   task :import_hour, [:date, :hour] => :environment do |t, args|
     date = Date.parse(args[:date])
