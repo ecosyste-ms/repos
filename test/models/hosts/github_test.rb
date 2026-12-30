@@ -374,6 +374,9 @@ class Hosts::GithubTest < ActiveSupport::TestCase
         [first.merge(errors: [{ message: 'partial result' }]), last],
         [first, last.merge(nodes: [nil])],
         [first, last.merge(nodes: [node.merge(target: nil)])],
+        [first, last.merge(nodes: [node.merge(name: '')])],
+        [first, last.merge(nodes: [node.merge(target: { __typename: 'Commit', oid: nil })])],
+        [first, last.merge(nodes: [node.merge(target: { __typename: 'Tag', target: nil })])],
         [first, last.except(:pageInfo)],
         [first, last.except(:nodes)]
       ].each do |page, refs|
@@ -397,6 +400,25 @@ class Hosts::GithubTest < ActiveSupport::TestCase
   end
 
   context 'download_tags' do
+    should 'keep tree and blob refs without blocking cleanup of deleted tags' do
+      create(:tag, repository: @repository, name: 'tree', sha: 'old')
+      create(:tag, repository: @repository, name: 'gone', sha: 'abc')
+      nodes = [
+        { name: 'tree', target: { __typename: 'Tree' } },
+        { name: 'blob', target: { __typename: 'Blob' } },
+        { name: 'v1', target: { __typename: 'Tag', target: { oid: 'new' }, tagger: nil } }
+      ]
+      refs = { nodes: nodes, pageInfo: { hasNextPage: false } }
+      stub_request(:post, 'https://api.github.com/graphql')
+        .to_return(body: { data: { repository: { refs: refs } } }.to_json, headers: { 'Content-Type' => 'application/json' })
+      Hosts::Github.any_instance.stubs(:fetch_releases).returns([[], false])
+
+      DownloadTagsWorker.new.perform(@repository.id)
+
+      assert_equal [['tree', 'old'], ['v1', 'new']], @repository.tags.order(:name).pluck(:name, :sha)
+      assert_nil @repository.tags.find_by!(name: 'v1').published_at
+    end
+
     should 'keep tag data after a failed page and reconcile it after a complete retry' do
       old = create(:tag, repository: @repository, name: 'old', sha: 'abc')
       manifest = create(:manifest, repository: nil, tag: old)

@@ -161,6 +161,7 @@ module Hosts
       now = Time.current
       existing_tags = repository.tags.pluck(:name, :sha).to_h
       remote_names = tags.map { |tag| tag[:name] }
+      tags = tags.select { |tag| tag[:sha] }
 
       moved_tags = tags.select do |tag|
         existing_tags.key?(tag[:name]) && existing_tags[tag[:name]] != tag[:sha]
@@ -415,6 +416,9 @@ module Hosts
         next unless target
 
         case target[:__typename]
+        when "Tree", "Blob"
+          # Keep the ref name for cleanup without importing a non-commit target.
+          { name: tag[:name] }
         when "Tag"
           sha = target.dig(:target, :oid)
           next if sha.blank?
