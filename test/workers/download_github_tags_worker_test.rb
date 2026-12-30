@@ -127,6 +127,7 @@ class DownloadGithubTagsWorkerTest < ActiveSupport::TestCase
 
   test 'an individual retry after a failed release request still runs' do
     repo = project
+    create(:release, repository: repo, uuid: '1', tag_name: 'v1')
     stub_request(:post, @endpoint).to_return(headers: @json, body: { data: { repository: page('v1') } }.to_json)
     releases = stub_request(:get, "https://api.github.com/repos/#{repo.full_name}/releases")
       .with(query: { per_page: '100' }).to_return(status: 503).then.to_return(headers: @json, body: '[]')
@@ -136,6 +137,7 @@ class DownloadGithubTagsWorkerTest < ActiveSupport::TestCase
     assert_nil repo.reload.tags_last_synced_at
     worker.perform(repo.id, 'interesting')
     assert_requested releases, times: 2
+    assert_empty repo.releases.reload
     assert repo.reload.tags_last_synced_at
   end
 
