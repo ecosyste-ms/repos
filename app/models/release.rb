@@ -14,6 +14,23 @@ class Release < ApplicationRecord
     }
   end
 
+  def self.update_assets(assets_by_id, now)
+    assets_by_id.each_slice(50) do |batch|
+      binds = [now]
+      # Bind JSON directly because json_each rejects escaped null characters in asset labels.
+      values = batch.map do |id, assets|
+        binds.push(id, assets.to_json)
+        "($#{binds.size - 1}::bigint, $#{binds.size}::json)"
+      end
+      sql = <<~SQL
+        UPDATE releases SET assets = changes.assets, last_synced_at = $1, updated_at = $1
+        FROM (VALUES #{values.join(", ")}) AS changes(id, assets)
+        WHERE releases.id = changes.id
+      SQL
+      with_connection { |conn| conn.exec_update(sql, "Release.update_assets", binds) }
+    end
+  end
+
   def self.backfill_immutability(repository_names:, block_size: 1_000, after_name: nil)
     raise ArgumentError, 'block_size must be greater than zero' unless block_size.positive?
 

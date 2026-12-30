@@ -232,8 +232,7 @@ module Hosts
         )
       end
 
-      # Refresh assets (including download counts) on existing releases,
-      # skipping rows whose stored assets already match the fetched list
+      changed_assets = {}
       releases.each do |release|
         uuid = release[:uuid].to_s
         next unless existing_assets.key?(uuid) && !release[:assets].nil?
@@ -241,12 +240,9 @@ module Hosts
         fetched_assets = JSON.parse(release[:assets].to_json)
         next if fetched_assets == existing_assets[uuid]
 
-        Release.where(id: existing_ids[uuid]).update_all(
-          assets: fetched_assets,
-          last_synced_at: now,
-          updated_at: now
-        )
+        changed_assets[existing_ids.fetch(uuid)] = release[:assets]
       end
+      Release.update_assets(changed_assets, now)
 
       # Filter out existing releases
       new_releases = releases.reject { |release| existing_releases.key?(release[:uuid].to_s) }
