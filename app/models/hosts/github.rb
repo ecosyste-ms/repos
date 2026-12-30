@@ -337,21 +337,26 @@ module Hosts
 
     def fetch_tags(repository, max_pages: 10)
       tags = []
-      res = fetch_tags_graphql(repository)
-      return [nil, false] if res[:data].nil? || res[:data][:repository].nil? || res[:data][:repository][:refs].nil?
+      cursor = nil
+      valid = true
+      max_pages.times do
+        res = cursor ? fetch_tags_graphql(repository, cursor) : fetch_tags_graphql(repository)
+        refs = res&.dig(:data, :repository, :refs)
+        return [nil, false] if !refs && cursor.nil?
+        break unless refs && refs[:nodes].is_a?(Array)
 
-      refs = res.dig(:data, :repository, :refs)
-      no_releases = res[:errors].blank? && refs[:nodes] == [] && refs.dig(:pageInfo, :hasNextPage) == false &&
-        res.dig(:data, :repository, :releases, :totalCount) == 0
-      tags += map_tags(res)
-      pages_fetched = 1
-      while pages_fetched < max_pages && res.dig(:data, :repository, :refs, :pageInfo, :hasNextPage)
-        res = fetch_tags_graphql(repository, res[:data][:repository][:refs][:pageInfo][:endCursor])
-        tags += map_tags(res)
-        pages_fetched += 1
+        page = map_tags(refs[:nodes])
+        tags.concat(page)
+        valid &&= res[:errors].blank? && page.size == refs[:nodes].size
+        info = refs[:pageInfo] || {}
+        if info[:hasNextPage] == false
+          no_releases = valid && tags.empty? && res.dig(:data, :repository, :releases, :totalCount) == 0
+          return [tags, valid, no_releases]
+        end
+        break unless info[:hasNextPage] == true && info[:endCursor].present?
+        cursor = info[:endCursor]
       end
-      complete = !res.dig(:data, :repository, :refs, :pageInfo, :hasNextPage)
-      [tags, complete, no_releases]
+      [tags, false, false]
     end
 
     def fetch_tags_graphql(repository, cursor = nil)
@@ -403,26 +408,22 @@ module Hosts
       res = api_client.post("/graphql", {query: query}.to_json).to_h
     end
 
-    def map_tags(tags)
-      return [] unless tags && tags[:data] && tags[:data][:repository] && tags[:data][:repository][:refs]
-      tags[:data][:repository][:refs][:nodes].map do |tag|
-        next if tag.nil? || tag[:target].nil?
-        if tag[:target][:__typename] == "Tag"
-          {
-            name: tag[:name],
-            sha: tag[:target][:target][:oid],
-            published_at: tag[:target][:tagger][:date],
-            kind: "tag"
-          }
-        elsif tag[:target][:__typename] == "Commit"
-          {
-            name: tag[:name],
-            sha: tag[:target][:oid],
-            published_at: tag[:target][:committer][:date],
-            kind: "commit"
-          }
+    def map_tags(nodes)
+      nodes.filter_map do |tag|
+        next unless tag && tag[:name].present?
+        target = tag[:target]
+        next unless target
+
+        case target[:__typename]
+        when "Tag"
+          sha = target.dig(:target, :oid)
+          next if sha.blank?
+          { name: tag[:name], sha: sha, published_at: target.dig(:tagger, :date), kind: "tag" }
+        when "Commit"
+          next if target[:oid].blank?
+          { name: tag[:name], sha: target[:oid], published_at: target.dig(:committer, :date), kind: "commit" }
         end
-      end.compact
+      end
     end
 
     def fetch_owner(login)
