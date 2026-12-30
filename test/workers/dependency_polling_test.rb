@@ -54,10 +54,28 @@ class DependencyPollingTest < ActiveSupport::TestCase
     assert_nil record.reload.dependency_job_id
   end
 
+  test 'the scheduled poll skips a parse completed during extra details' do
+    record = create(:github_repository, fork: false, files_changed: true, pushed_at: 1.day.ago)
+    submit = stub_request(:post, "#{PARSER_DOMAIN}/api/v1/jobs").with(query: { url: record.download_url })
+      .to_return(body: { id: 'first', status: 'queued' }.to_json)
+    stub_request(:get, "#{PARSER_DOMAIN}/api/v1/jobs/first")
+      .to_return(body: { status: 'complete', results: { manifests: [] } }.to_json)
+    Repository.any_instance.stubs(:update_metadata_files)
+    Repository.any_instance.stubs(:download_tags)
+
+    SyncExtraDetailsWorker.new.perform(record.id)
+    assert record.reload.dependencies_parsed_at
+    ParseDependenciesWorker.perform_one
+
+    assert_requested submit, times: 1
+    assert_nil record.reload.dependency_job_id
+    assert_empty ParseDependenciesWorker.jobs
+  end
+
   test 'a transient Redis failure retries the repository poll without repeating the parse' do
     record = create(:github_repository, dependency_job_id: SecureRandom.uuid)
     poll = stub_pending_poll(record)
-    ParseDependenciesWorker.expects(:perform_in).with(10.minutes, record.id).twice
+    ParseDependenciesWorker.expects(:perform_in).with(10.minutes, record.id, false, record.dependency_job_id).twice
       .raises(RedisClient::ConnectionError).then.returns('scheduled')
     Rails.error.expects(:report).never
 
@@ -107,7 +125,7 @@ class DependencyPollingTest < ActiveSupport::TestCase
     ParseDependenciesWorker.perform_one
     assert_equal 'replacement', record.reload.dependency_job_id
     assert_in_delta 30.seconds.from_now.to_f, ParseDependenciesWorker.jobs.sole.fetch("at"), 2
-    assert_equal [record.id], ParseDependenciesWorker.jobs.sole['args']
+    assert_equal [record.id, false, 'replacement'], ParseDependenciesWorker.jobs.sole['args']
     assert_not record.parse_dependencies_async
     ParseDependenciesWorker.perform_one
     assert_requested submit, times: 1
@@ -343,9 +361,9 @@ class DependencyPollingTest < ActiveSupport::TestCase
     assert_equal %w[added keep], Dependency.where(repository_id: record.id).pluck(:package_name).sort
   end
 
-  test 'a scheduled poll cannot block a fresh request and polls its replacement' do
+  test 'a fresh request schedules its own poll and the old poll skips the replacement' do
     record = create(:github_repository, dependency_job_id: 'old')
-    assert ParseDependenciesWorker.perform_in(10.minutes, record.id)
+    assert ParseDependenciesWorker.perform_in(10.minutes, record.id, false, 'old')
     assert ParseDependenciesWorker.perform_async(record.id, true)
     assert_not ParseDependenciesWorker.perform_async(record.id, true)
     stub_request(:post, "#{PARSER_DOMAIN}/api/v1/jobs").with(query: { url: record.download_url })
@@ -356,7 +374,9 @@ class DependencyPollingTest < ActiveSupport::TestCase
     ParseDependenciesWorker.jobs.reverse!
     ParseDependenciesWorker.perform_one
     assert_equal 'new', record.reload.dependency_job_id
-    assert_equal [record.id], ParseDependenciesWorker.jobs.sole['args']
+    ParseDependenciesWorker.perform_one
+    assert_nil record.reload.dependencies_parsed_at
+    assert_equal [record.id, false, 'new'], ParseDependenciesWorker.jobs.sole['args']
     ParseDependenciesWorker.perform_one
     assert record.reload.dependencies_parsed_at
   end

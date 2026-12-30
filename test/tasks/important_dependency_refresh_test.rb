@@ -74,7 +74,7 @@ class ImportantDependencyRefreshTest < ActiveSupport::TestCase
     Sidekiq::Testing.server_middleware { |chain| chain.add SidekiqUniqueJobs::Middleware::Server }
     ParseDependenciesWorker.perform_one
     assert report["complete"]
-    assert_equal [[record.id]], ParseDependenciesWorker.jobs.pluck("args")
+    assert_equal [[record.id, false, "pending"]], ParseDependenciesWorker.jobs.pluck("args")
   ensure
     Sidekiq::Testing.server_middleware { |chain| chain.remove SidekiqUniqueJobs::Middleware::Server }
   end
