@@ -10,7 +10,7 @@ class ParseDependenciesWorker
     return if expected_job && repository.dependency_job_id != expected_job
 
     repository.parse_dependencies(fresh: fresh) do |delay|
-      @poll_id = repository_id
+      @poll_args = repository.dependency_parse_args
       @poll_delay = delay
     end
   end

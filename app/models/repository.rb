@@ -353,8 +353,12 @@ class Repository < ApplicationRecord
     host.blob_url(self, sha)
   end
 
+  def dependency_parse_args
+    dependency_job_id ? [id, false, dependency_job_id] : [id]
+  end
+
   def parse_dependencies_async
-    ParseDependenciesWorker.perform_async(id)
+    ParseDependenciesWorker.perform_async(*dependency_parse_args)
   end
 
   def parse_dependencies(fresh: false, &on_pending)
@@ -447,7 +451,7 @@ class Repository < ApplicationRecord
     return unless result == :pending
 
     delay = expected_job == dependency_job_id ? 10.minutes : 30.seconds
-    block_given? ? yield(delay) : ParseDependenciesWorker.perform_in(delay, id)
+    block_given? ? yield(delay) : ParseDependenciesWorker.perform_in(delay, *dependency_parse_args)
   end
 
   def enqueue_usage_update
