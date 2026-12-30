@@ -459,6 +459,47 @@ class Hosts::GithubTest < ActiveSupport::TestCase
       assert_equal @repository.tags.find_by(name: 'v1').id, @repository.releases.find_by(uuid: '1').tag_id
     end
 
+    should 'avoid the release request when GitHub and Repos both have no releases' do
+      data = { repository: { refs: { nodes: [], pageInfo: { hasNextPage: false } }, releases: { totalCount: 0 } } }
+      query = stub_request(:post, 'https://api.github.com/graphql')
+        .to_return(body: { data: data }.to_json, headers: { 'Content-Type' => 'application/json' })
+
+      DownloadTagsWorker.new.perform(@repository.id)
+
+      assert_requested query, times: 1
+      assert_requested(:post, 'https://api.github.com/graphql') { |r| JSON.parse(r.body)['query'].include?('totalCount') }
+      assert_not_requested :get, %r{\Ahttps://api\.github\.com/repos/.*/releases}
+    end
+
+    should 'fetch releases when the GraphQL response has errors despite a zero count' do
+      data = { repository: { refs: { nodes: [], pageInfo: { hasNextPage: false } }, releases: { totalCount: 0 } } }
+      Hosts::Github.any_instance.stubs(:fetch_tags_graphql).returns(data: data, errors: [{ message: 'partial' }])
+      Hosts::Github.any_instance.expects(:fetch_releases).returns([[], false])
+
+      DownloadTagsWorker.new.perform(@repository.id)
+    end
+
+    should 'check for releases even without tags when the count is positive' do
+      data = { repository: { refs: { nodes: [], pageInfo: { hasNextPage: false } }, releases: { totalCount: 1 } } }
+      Hosts::Github.any_instance.stubs(:fetch_tags_graphql).returns(data: data)
+      Hosts::Github.any_instance.expects(:fetch_releases).returns([[
+        { uuid: 1, tag_name: 'v1', immutable: false, last_synced_at: Time.current }
+      ], true])
+
+      DownloadTagsWorker.new.perform(@repository.id)
+      assert @repository.releases.exists?(uuid: '1')
+    end
+
+    should 'reconcile stored releases even when GraphQL reports zero' do
+      create(:release, repository: @repository, uuid: '1', tag_name: 'v1')
+      data = { repository: { refs: { nodes: [], pageInfo: { hasNextPage: false } }, releases: { totalCount: 0 } } }
+      Hosts::Github.any_instance.stubs(:fetch_tags_graphql).returns(data: data)
+      Hosts::Github.any_instance.expects(:fetch_releases).returns([[], true])
+
+      DownloadTagsWorker.new.perform(@repository.id)
+      assert_empty @repository.releases.reload
+    end
+
     should 'sync releases and record the attempt when the tag fetch returns nothing' do
       @repository.update_columns(tags_count: nil, tags_last_synced_at: nil)
       Hosts::Github.any_instance.stubs(:fetch_tags).returns([nil, false])

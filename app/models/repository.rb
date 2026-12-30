@@ -531,7 +531,7 @@ class Repository < ApplicationRecord
   def download_tags
     # Stamped before fetching so empty or failed fetches still leave the head of the cron queue
     update_columns(tags_last_synced_at: Time.current)
-    host.download_tags(self)
+    return if host.download_tags(self) == :no_releases
     host.download_releases(self)
     cleanup_duplicate_releases
   end

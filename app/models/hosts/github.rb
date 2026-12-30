@@ -154,7 +154,8 @@ module Hosts
     end
 
     def download_tags(repository)
-      tags, complete = fetch_tags(repository)
+      tags, complete, no_releases = fetch_tags(repository)
+      return :no_releases if no_releases && !repository.releases.exists?
       return unless tags.present?
 
       now = Time.current
@@ -343,6 +344,9 @@ module Hosts
       res = fetch_tags_graphql(repository)
       return [nil, false] if res[:data].nil? || res[:data][:repository].nil? || res[:data][:repository][:refs].nil?
 
+      refs = res.dig(:data, :repository, :refs)
+      no_releases = res[:errors].blank? && refs[:nodes] == [] && refs.dig(:pageInfo, :hasNextPage) == false &&
+        res.dig(:data, :repository, :releases, :totalCount) == 0
       tags += map_tags(res)
       pages_fetched = 1
       while pages_fetched < max_pages && res.dig(:data, :repository, :refs, :pageInfo, :hasNextPage)
@@ -351,13 +355,14 @@ module Hosts
         pages_fetched += 1
       end
       complete = !res.dig(:data, :repository, :refs, :pageInfo, :hasNextPage)
-      [tags, complete]
+      [tags, complete, no_releases]
     end
 
     def fetch_tags_graphql(repository, cursor = nil)
       query = <<-GRAPHQL
         {
           repository(owner: "#{repository.owner}", name: "#{repository.project_name}") {
+            #{'releases(first: 1) { totalCount }' unless cursor}
             refs(
               refPrefix: "refs/tags/"
               orderBy: {field: TAG_COMMIT_DATE, direction: DESC}

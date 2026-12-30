@@ -275,10 +275,11 @@ class Host < ApplicationRecord
   end
 
   def download_tags(repository)
-    host_instance.download_tags(repository)
+    result = host_instance.download_tags(repository)
     repository.set_latest_tag_published_at
     repository.set_latest_tag_name
     repository.save if repository.changed?
+    result
   end
 
   def download_releases(repository)
