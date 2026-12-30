@@ -189,6 +189,29 @@ class Hosts::GithubTest < ActiveSupport::TestCase
       assert_equal unchanged_updated_at, unchanged_release.reload.updated_at
     end
 
+    should 'batch changed assets by release and preserve empty lists and timestamps' do
+      previous = 2.days.ago
+      releases = (1..51).map do |id|
+        create(:release, :with_assets, repository: @repository, uuid: id.to_s, tag_name: "v#{id}",
+               last_synced_at: previous, updated_at: previous)
+        assets = id == 51 ? [] : [{ name: "app's #{id}.zip", download_count: id }]
+        { uuid: id, tag_name: "v#{id}", immutable: false, assets: assets }
+      end
+      Hosts::Github.any_instance.stubs(:fetch_tags).returns([[], true])
+      Hosts::Github.any_instance.stubs(:fetch_releases).returns([releases, true])
+      updates = 0
+      count_updates = ->(*args) { updates += 1 if args.last[:sql].match?(/UPDATE "?releases"? SET "?assets"?/i) }
+
+      ActiveSupport::Notifications.subscribed(count_updates, 'sql.active_record') do
+        DownloadTagsWorker.new.perform(@repository.id)
+      end
+
+      assert_equal 2, updates
+      expected = releases.to_h { |r| [r[:uuid].to_s, r[:assets].map(&:stringify_keys)] }
+      assert_equal expected, @repository.releases.pluck(:uuid, :assets).to_h
+      assert_equal 51, @repository.releases.where('updated_at > ? AND last_synced_at > ?', previous, previous).count
+    end
+
     should 'delete releases GitHub no longer returns when the fetch is complete' do
       kept = create(:release, repository: @repository, uuid: '1', tag_name: 'v2', immutable: false)
       orphan = create(:release, repository: @repository, uuid: '99', tag_name: 'v2', immutable: nil)
