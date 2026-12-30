@@ -573,6 +573,26 @@ class Hosts::GithubTest < ActiveSupport::TestCase
       assert_not_requested :get, %r{\Ahttps://api\.github\.com/repos/.*/releases}
     end
 
+    should 'import annotated and lightweight tags with their original timestamps' do
+      Hosts::Github.any_instance.stubs(:fetch_random_token).returns('test-token')
+      Hosts::Github.any_instance.stubs(:fetch_releases).returns([[], false])
+      nodes = [
+        { name: 'v1', target: { __typename: 'Tag', target: { oid: 'abc' }, tagger: { date: '2026-01-01T02:00:00+02:00' } } },
+        { name: 'v2', target: { __typename: 'Commit', oid: 'def', committer: { date: '2026-01-02T12:00:00Z' } } }
+      ]
+      refs = { nodes: nodes, pageInfo: { hasNextPage: false } }
+      stub_request(:post, 'https://api.github.com/graphql')
+        .with(headers: { 'Authorization' => 'token test-token' })
+        .to_return(body: { data: { repository: { refs: refs } } }.to_json, headers: { 'Content-Type' => 'application/json' })
+
+      DownloadTagsWorker.new.perform(@repository.id)
+
+      assert_equal [
+        ['v1', 'tag', 'abc', Time.utc(2026, 1, 1)],
+        ['v2', 'commit', 'def', Time.utc(2026, 1, 2, 12)]
+      ], @repository.tags.order(:name).pluck(:name, :kind, :sha, :published_at)
+    end
+
     should 'fetch releases when the GraphQL response has errors despite a zero count' do
       data = { repository: { refs: { nodes: [], pageInfo: { hasNextPage: false } }, releases: { totalCount: 0 } } }
       Hosts::Github.any_instance.stubs(:fetch_tags_graphql).returns(data: data, errors: [{ message: 'partial' }])

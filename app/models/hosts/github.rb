@@ -408,7 +408,8 @@ module Hosts
           }
         }
       GRAPHQL
-      res = api_client.post("/graphql", {query: query}.to_json).to_h
+      response = api_client.agent.call(:post, "/graphql", { query: query }.to_json)
+      JSON.parse(response.body, symbolize_names: true)
     end
 
     def map_tags(nodes)
