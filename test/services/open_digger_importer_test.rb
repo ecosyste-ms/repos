@@ -128,6 +128,43 @@ class OpenDiggerImporterTest < ActiveSupport::TestCase
     assert_empty SyncRepositoryWorker.jobs
   end
 
+  test 'retrying a committed discovery recovers a failed owner enqueue' do
+    Hosts::Github.any_instance.expects(:fetch_repository).once.returns(
+      owner: 'Alice', full_name: 'Alice/source', uuid: '123', created_at: 1.day.ago, updated_at: Time.current
+    )
+    worker = SyncRepositoryWorker.new
+    SyncOwnerWorker.expects(:perform_async).raises(IOError)
+    assert_raises(IOError) { worker.perform(@host.id, 'alice/source', 'opendigger') }
+    assert @host.find_repository('alice/source')
+    SyncOwnerWorker.unstub(:perform_async)
+
+    worker.perform(@host.id, 'alice/source', 'opendigger')
+    assert_equal [[@host.id, 'alice', 'opendigger']], SyncOwnerWorker.jobs.pluck('args')
+  end
+
+  test 'a concurrent owner insert satisfies the profile lookup without a crawl' do
+    Hosts::Github.any_instance.expects(:fetch_owner).returns(login: 'Alice', uuid: '456', kind: 'user')
+    Hosts::Github.any_instance.expects(:load_owner_repos_names).never
+    Owner.any_instance.expects(:save!).with do
+      Owner.insert_all!([{ host_id: @host.id, login: 'Alice', uuid: '456' }])
+      true
+    end.raises(ActiveRecord::RecordNotUnique)
+
+    owner = SyncOwnerWorker.new.perform(@host.id, 'alice', 'opendigger')
+    assert_equal @host.owners.sole, owner
+    assert_empty SyncOwnerWorker.jobs
+  end
+
+  test 'a conflicting owner identity still fails the profile lookup' do
+    Hosts::Github.any_instance.expects(:fetch_owner).returns(login: 'Alice', uuid: '456', kind: 'user')
+    Owner.any_instance.expects(:save!).with do
+      Owner.insert_all!([{ host_id: @host.id, login: 'Alice', uuid: '789' }])
+      true
+    end.raises(ActiveRecord::RecordNotUnique)
+
+    assert_raises(ActiveRecord::RecordNotUnique) { SyncOwnerWorker.new.perform(@host.id, 'alice', 'opendigger') }
+  end
+
   test 'rolled back discoveries do not enqueue an owner' do
     Hosts::Github.any_instance.stubs(:fetch_repository).returns(
       owner: 'alice', full_name: 'alice/source', uuid: '123', created_at: 1.day.ago, updated_at: Time.current

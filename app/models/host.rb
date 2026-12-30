@@ -146,7 +146,9 @@ class Host < ApplicationRecord
     repo = repositories.find_by('lower(full_name) = ?', full_name.downcase)
 
     if repo
-      repo.sync
+      result = repo.sync
+      enqueue_discovered_owner(repo) if source == 'opendigger'
+      result
     else
       repo_hash = host_instance.fetch_repository(uuid || full_name)
       return if repo_hash.blank?
@@ -158,7 +160,7 @@ class Host < ApplicationRecord
       end
       return if repo_hash[:created_at].blank?
 
-      ActiveRecord::Base.transaction do |transaction|
+      ActiveRecord::Base.transaction do
         repo = repositories.find_by(uuid: repo_hash[:uuid]) if repo_hash[:uuid].present?
         if repo.nil?
           next if source == 'opendigger' && repo_hash[:fork]
@@ -180,9 +182,7 @@ class Host < ApplicationRecord
         repo.ping_packages_async if repo_changed && repo.persisted?
         repo.sync_extra_details_async if !repo.fork? && repo_changed && repo.persisted? && repo.files_changed?
         if source == 'opendigger'
-          transaction.after_commit do
-            SyncOwnerWorker.perform_async(id, repo.owner.downcase, source) if repo.persisted? && !repo.owner_record
-          end
+          enqueue_discovered_owner(repo)
         else
           repo.sync_owner
         end
@@ -376,6 +376,12 @@ class Host < ApplicationRecord
     end
   end
 
+  def enqueue_discovered_owner(repo)
+    self.class.current_transaction.after_commit do
+      SyncOwnerWorker.perform_async(id, repo.owner.downcase, 'opendigger') if repo.persisted? && !repo.owner_record
+    end
+  end
+
   def sync_owner(login, crawl: true)
     existing_owner = owners.find_by('lower(login) = ?', login)
 
@@ -415,7 +421,11 @@ class Host < ApplicationRecord
     owner.sync_repositories if crawl && !owner.hidden?
     owner
   rescue ActiveRecord::RecordNotUnique
-    raise unless crawl
+    unless crawl
+      raise unless owner&.new_record? && owner.uuid.present?
+
+      return owners.where(uuid: owner.uuid).find_by('lower(login) = ?', owner.login.downcase) || raise
+    end
 
     sync_owner_async(login) if owner.try(:destroy)
   end
