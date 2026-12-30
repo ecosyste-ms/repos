@@ -43,10 +43,11 @@ Jobs are enqueued in batches of 1000. The [`Import`](../app/models/import.rb) mo
 
 ## Tags and releases
 
-Tags and releases are synced through several paths:
+When files change, [`sync_extra_details`](../app/models/repository.rb) checks tags if the repository has never had a check or the last one was at least a month ago. A forced sync always checks tags.
 
-- **During extra details sync.** When a repository's `files_changed` flag is set (because `pushed_at` changed), [`sync_extra_details`](../app/models/repository.rb#L276) calls [`download_tags`](../app/models/repository.rb#L299), which fetches tags from the host API and then releases if any tags exist.
-- **Via GHArchive.** Repositories with `ReleaseEvent` entries get their tags downloaded directly.
+The importance sweep checks tags independently of metadata freshness. Critical repositories become eligible after a day and other interesting repositories after a week. GitHub checks share the first request across up to ten repositories. Other supported forges use individual requests.
+
+- A `ReleaseEvent` from GH Archive or OpenDigger queues a [`DownloadTagsWorker`](../app/sidekiq/download_tags_worker.rb) on `tags` for a tracked repository, even after a recent check.
 - **Via timeline.** Every 20 minutes, [`repositories:download_tags`](../lib/tasks/repositories.rake#L36) calls [`Hosts::Github#sync_repos_with_tags`](../app/models/hosts/github.rb#L425), which queries timeline.ecosyste.ms for recent `ReleaseEvent` entries and downloads tags for the affected repos.
 - **Bulk catch-up.** [`Repository.download_tags_async`](../app/models/repository.rb#L120) queues up to 5000 non-fork repos ordered by `tags_last_synced_at` ascending, skipping if the tags queue already has over 5000 jobs.
 
@@ -80,7 +81,7 @@ When a repository's files have changed (the `files_changed` flag is set because 
 
 1. **Parse dependencies** via [`parse_dependencies`](../app/models/repository.rb#L174) -- submits the repo's archive to parser.ecosyste.ms, which returns manifest files and their dependencies. If the parser job is still running, retries in 10 minutes. On completion, records manifests and dependencies, then updates [`RepositoryUsage`](../app/models/repository_usage.rb) records.
 2. **Update metadata files** via [`update_metadata_files`](../app/models/repository.rb#L377) -- fetches the file list from archives.ecosyste.ms and looks for README, CHANGELOG, LICENSE, FUNDING, SECURITY, CITATION, and other standard files. Parses FUNDING.yaml/json for funding links.
-3. **Download tags** via [`download_tags`](../app/models/repository.rb#L299).
+3. Check tags and releases if due or forced.
 4. **Sync scorecard** via `sync_scorecard_async` -- fetches the OpenSSF Scorecard from api.scorecard.dev.
 
 The [`repositories:sync_extra_details`](../lib/tasks/repositories.rake#L22) cron task runs every 5 minutes (though the task body is currently commented out -- extra details are triggered reactively when `files_changed` is set during sync).

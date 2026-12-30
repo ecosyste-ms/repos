@@ -17,7 +17,7 @@ class OpenDiggerImporterTest < ActiveSupport::TestCase
   end
 
   test 'previews and imports every eligible repository across batches' do
-    recent = create(:repository, host: @host, full_name: 'Owner/Recent', last_synced_at: 1.day.ago)
+    recent = create(:repository, host: @host, full_name: 'Owner/Recent', tags_last_synced_at: 1.minute.ago, last_synced_at: 1.day.ago)
     events = [
       event('PushEvent', 'owner/reused'),
       event('PublicEvent', 'Owner/Reused'),
@@ -43,7 +43,7 @@ class OpenDiggerImporterTest < ActiveSupport::TestCase
     names = PingWorker.jobs.map { |job| job['args'][1] }
     assert_equal ['owner/reused', 'owner/new'], names.take(2)
     assert_equal 1_100, names.grep(%r{\Aowner/active}).uniq.size
-    assert_equal [[recent.id]], DownloadTagsWorker.jobs.pluck('args')
+    assert_equal [['tags', [recent.id]]], DownloadTagsWorker.jobs.pluck('queue', 'args')
     assert_empty Import.all
   end
 

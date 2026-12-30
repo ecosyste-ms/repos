@@ -68,7 +68,7 @@ class GithubEventImporter
       stats[:tag_jobs] += tags.size
       next unless enqueue
 
-      stats[:tags_enqueued] += push('DownloadTagsWorker', 'default', tags)
+      stats[:tags_enqueued] += push('DownloadTagsWorker', 'tags', tags)
       stats[:pings_enqueued] += push('PingWorker', 'ping', pings)
     end
     stats

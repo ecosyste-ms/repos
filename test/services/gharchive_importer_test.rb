@@ -35,7 +35,7 @@ class GharchiveImporterTest < ActiveSupport::TestCase
   end
 
   test 'deduplicates case variants and preserves releases for recently synced repositories' do
-    recent = create(:repository, host: @host, full_name: 'Owner/Recent', last_synced_at: 1.hour.ago)
+    recent = create(:repository, host: @host, full_name: 'Owner/Recent', tags_last_synced_at: 1.minute.ago, last_synced_at: 1.hour.ago)
     create(:repository, host: @host, full_name: 'owner/old', last_synced_at: 8.days.ago)
     create(:repository, host: @host, full_name: 'owner/gone', status: 'Removed', last_synced_at: 1.hour.ago)
     stub_archive([
@@ -47,7 +47,7 @@ class GharchiveImporterTest < ActiveSupport::TestCase
     ])
 
     assert GharchiveImporter.new(@host).import_hour(Date.new(2026, 11, 1), 3)
-    assert_equal [[recent.id]], DownloadTagsWorker.jobs.pluck('args')
+    assert_equal [['tags', [recent.id]]], DownloadTagsWorker.jobs.pluck('queue', 'args')
     assert_equal [['GitHub', 'Owner/Old'], ['GitHub', 'owner/gone']], PingWorker.jobs.pluck('args')
     assert_equal [3, 2], Import.sole.values_at(:repositories_synced_count, :releases_synced_count)
   end

@@ -512,7 +512,7 @@ class Repository < ApplicationRecord
     if pushed_at.present? || force
       parse_result = parse_dependencies_for_sync unless dependencies_parsed_at.present? && dependencies_parsed_at > pushed_at
       update_metadata_files
-      download_tags
+      download_tags if force || tags_last_synced_at.nil? || tags_last_synced_at <= 1.month.ago
       parse_dependencies_for_sync if dependency_job_id.present? && parse_result != :deferred
       sync_scorecard_async
       # sync_commit_stats
