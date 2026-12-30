@@ -1,5 +1,6 @@
 module Hosts
   class Github < Base
+    TAG_BATCH_SIZE = 10
     IGNORABLE_EXCEPTIONS = [
       Octokit::Unauthorized,
       Octokit::InvalidRepository,
@@ -380,10 +381,26 @@ module Hosts
       tag_query("{ #{tag_field(repository, cursor)} }")
     end
 
+    def download_tag_batch(repositories)
+      return if repositories.empty?
+
+      response = fetch_tag_pages(repositories)
+      repositories.each do |repo|
+        key = "r#{repo.id}"
+        page = response.dig(:data, key.to_sym)
+        error = response[:errors]&.find { |item| item[:path].blank? || item[:path].first == key }
+        if error || !page&.dig(:refs, :nodes).is_a?(Array)
+          yield repo, error&.dig(:type)
+        else
+          repo.download_tags { { data: { repository: page } } }
+        end
+      end
+    end
+
     def fetch_tag_pages(repositories)
       fields = repositories.map { |repo| "r#{repo.id}: #{tag_field(repo)}" }
       tag_query("{ #{fields.join(" ")} }")
-    rescue Octokit::ServerError, Faraday::TimeoutError, Faraday::ConnectionFailed
+    rescue Octokit::ServerError, Faraday::TimeoutError, Faraday::ConnectionFailed, *IGNORABLE_EXCEPTIONS
       {}
     end
 
