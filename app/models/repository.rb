@@ -512,7 +512,7 @@ class Repository < ApplicationRecord
     if pushed_at.present? || force
       parse_result = parse_dependencies_for_sync unless dependencies_parsed_at.present? && dependencies_parsed_at > pushed_at
       update_metadata_files
-      download_tags
+      download_tags if force || !host.kind.casecmp?('github') || tags_last_synced_at.nil? || tags_last_synced_at <= 1.month.ago
       parse_dependencies_for_sync if dependency_job_id.present? && parse_result != :deferred
       sync_scorecard_async
       # sync_commit_stats
@@ -529,15 +529,12 @@ class Repository < ApplicationRecord
   end
 
   def download_tags(&)
-    previous = tags_last_synced_at
-    update_columns(tags_last_synced_at: Time.current)
-    return if host.download_tags(self, &) == :no_releases
-    host.download_releases(self)
-    cleanup_duplicate_releases
-  rescue StandardError
-    # Leave retries eligible without undoing a concurrent refresh.
-    self.class.where(id: id, tags_last_synced_at: tags_last_synced_at).update_all(tags_last_synced_at: previous)
-    raise
+    tags_result = host.download_tags(self, &)
+    unless tags_result == :no_releases
+      releases_result = host.download_releases(self)
+      cleanup_duplicate_releases
+    end
+    update_columns(tags_last_synced_at: Time.current) if tags_result && releases_result != :failed
   end
 
   def download_releases

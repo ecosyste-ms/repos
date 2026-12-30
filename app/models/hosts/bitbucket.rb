@@ -64,6 +64,7 @@ module Hosts
 
     def download_tags(repository)
       remote_tags = api_client.get("/2.0/repositories/#{repository.owner}/#{repository.project_name}/refs/tags").body['values']
+      return true if remote_tags == []
       return unless remote_tags.present?
       existing_tag_names = repository.tags.pluck(:name)
       remote_tags.each do |tag|
@@ -75,7 +76,7 @@ module Hosts
           published_at: tag['date'].presence || tag['target']['date']
         })
       end
-      repository.update_columns(tags_last_synced_at: Time.now, tags_count: repository.tags.count)
+      repository.update_columns(tags_count: repository.tags.count)
     rescue *IGNORABLE_EXCEPTIONS
       nil
     end
