@@ -85,6 +85,10 @@ class Owner < ApplicationRecord
     host.repositories.where(owner: login)
   end
   
+  def recently_synced?
+    last_synced_at.present? && last_synced_at > 1.week.ago
+  end
+
   def sync
     return self if hidden?
     host.sync_owner(login)

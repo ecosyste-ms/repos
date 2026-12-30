@@ -8,7 +8,7 @@ class PingOwnerWorker
     return unless host
     owner = host.owners.find_by('lower(login) = ?', full_name.downcase)
     if owner
-      owner.sync_async
+      owner.sync_async unless owner.recently_synced?
     else
       host.sync_owner_async(full_name)
     end
