@@ -365,6 +365,30 @@ class Hosts::GithubTest < ActiveSupport::TestCase
       assert_not complete
     end
 
+    should 'require every page to be error-free and fully mapped before cleanup' do
+      node = { name: 'v1', target: { __typename: 'Commit', oid: 'sha1', committer: { date: '2026-01-01' } } }
+      first = { data: { repository: { refs: { nodes: [node], pageInfo: { hasNextPage: true, endCursor: 'abc' } } } } }
+      last = { nodes: [node.merge(name: 'v2')], pageInfo: { hasNextPage: false } }
+
+      [
+        [first.merge(errors: [{ message: 'partial result' }]), last],
+        [first, last.merge(nodes: [nil])],
+        [first, last.merge(nodes: [node.merge(target: nil)])],
+        [first, last.merge(nodes: [node.merge(name: '')])],
+        [first, last.merge(nodes: [node.merge(target: { __typename: 'Commit', oid: nil })])],
+        [first, last.merge(nodes: [node.merge(target: { __typename: 'Tag', target: nil })])],
+        [first, last.except(:pageInfo)],
+        [first, last.except(:nodes)]
+      ].each do |page, refs|
+        @github.expects(:fetch_tags_graphql).with(@repository).returns(page)
+        @github.expects(:fetch_tags_graphql).with(@repository, 'abc').returns({ data: { repository: { refs: refs } } })
+
+        tags, complete = @github.fetch_tags(@repository)
+        assert_equal 'v1', tags.first[:name]
+        refute complete
+      end
+    end
+
     should 'return nil when graphql returns no data' do
       @github.expects(:fetch_tags_graphql).with(@repository).returns({ data: nil })
 
@@ -376,6 +400,55 @@ class Hosts::GithubTest < ActiveSupport::TestCase
   end
 
   context 'download_tags' do
+    should 'keep tree and blob refs without blocking cleanup of deleted tags' do
+      create(:tag, repository: @repository, name: 'tree', sha: 'old')
+      create(:tag, repository: @repository, name: 'gone', sha: 'abc')
+      nodes = [
+        { name: 'tree', target: { __typename: 'Tree' } },
+        { name: 'blob', target: { __typename: 'Blob' } },
+        { name: 'v1', target: { __typename: 'Tag', target: { oid: 'new' }, tagger: nil } }
+      ]
+      refs = { nodes: nodes, pageInfo: { hasNextPage: false } }
+      stub_request(:post, 'https://api.github.com/graphql')
+        .to_return(body: { data: { repository: { refs: refs } } }.to_json, headers: { 'Content-Type' => 'application/json' })
+      Hosts::Github.any_instance.stubs(:fetch_releases).returns([[], false])
+
+      DownloadTagsWorker.new.perform(@repository.id)
+
+      assert_equal [['tree', 'old'], ['v1', 'new']], @repository.tags.order(:name).pluck(:name, :sha)
+      assert_nil @repository.tags.find_by!(name: 'v1').published_at
+    end
+
+    should 'keep tag data after a failed page and reconcile it after a complete retry' do
+      old = create(:tag, repository: @repository, name: 'old', sha: 'abc')
+      manifest = create(:manifest, repository: nil, tag: old)
+      dependency = create(:dependency, repository: @repository, manifest: manifest)
+      release = create(:release, repository: @repository, tag: old, tag_name: 'old')
+      node = { name: 'v2', target: { __typename: 'Commit', oid: 'sha2', committer: { date: '2026-01-01' } } }
+      first = { data: { repository: { refs: { nodes: [node], pageInfo: { hasNextPage: true, endCursor: 'abc' } } } } }
+      failed = { data: nil, errors: [{ message: 'temporary failure' }] }
+      last = { data: { repository: { refs: { nodes: [node.merge(name: 'v1')], pageInfo: { hasNextPage: false } } } } }
+      responses = [first, failed, first, last].map do |page|
+        { body: page.to_json, headers: { 'Content-Type' => 'application/json' } }
+      end
+      stub_request(:post, 'https://api.github.com/graphql').to_return(*responses)
+      Hosts::Github.any_instance.stubs(:fetch_releases).returns([[], false])
+
+      DownloadTagsWorker.new.perform(@repository.id)
+
+      assert_equal %w[old v2], @repository.tags.order(:name).pluck(:name)
+      assert_equal old.id, release.reload.tag_id
+      assert Manifest.exists?(manifest.id)
+      assert Dependency.exists?(dependency.id)
+
+      DownloadTagsWorker.new.perform(@repository.id)
+
+      assert_equal %w[v1 v2], @repository.tags.order(:name).pluck(:name)
+      assert_nil release.reload.tag_id
+      refute Manifest.exists?(manifest.id)
+      refute Dependency.exists?(dependency.id)
+    end
+
     should 'update moved tags, delete orphans and insert new tags when the fetch is complete' do
       moved = create(:tag, repository: @repository, name: 'v2', sha: 'oldsha', dependencies_parsed_at: 1.day.ago, dependency_job_id: 'job')
       kept_manifest = create(:manifest, repository: nil, tag: moved)
