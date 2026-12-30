@@ -54,7 +54,67 @@ class DependencyPollingTest < ActiveSupport::TestCase
     assert_nil record.reload.dependency_job_id
   end
 
-  test 'the scheduled poll skips a parse completed during extra details' do
+  test 'extra details leaves the first status check to the scheduled poll' do
+    record = create(:github_repository, fork: false, files_changed: true, pushed_at: 1.day.ago)
+    submit = stub_request(:post, "#{PARSER_DOMAIN}/api/v1/jobs").with(query: { url: record.download_url })
+      .to_return(body: { id: 'first', status: 'queued' }.to_json)
+    poll = stub_request(:get, "#{PARSER_DOMAIN}/api/v1/jobs/first")
+      .to_return(body: { status: 'complete', results: { manifests: [] } }.to_json)
+    Repository.any_instance.stubs(:update_metadata_files)
+    Repository.any_instance.stubs(:download_tags)
+
+    SyncExtraDetailsWorker.new.perform(record.id)
+    assert_not_requested poll
+    assert_equal [record.id, false, 'first'], ParseDependenciesWorker.jobs.sole['args']
+    assert_in_delta 30.seconds.from_now.to_f, ParseDependenciesWorker.jobs.sole['at'], 2
+    ParseDependenciesWorker.perform_one
+
+    assert_requested submit, times: 1
+    assert_requested poll, times: 1
+    assert record.reload.dependencies_parsed_at
+    assert_nil record.dependency_job_id
+  end
+
+  test 'extra details checks an existing pending job just once after a push' do
+    record = create(:github_repository, fork: false, files_changed: true, pushed_at: 1.day.ago,
+                    dependencies_parsed_at: 2.days.ago, dependency_job_id: 'existing')
+    poll = stub_pending_poll(record)
+    Repository.any_instance.stubs(:update_metadata_files)
+    Repository.any_instance.stubs(:download_tags)
+
+    SyncExtraDetailsWorker.new.perform(record.id)
+
+    assert_requested poll, times: 1
+    assert_equal [record.id, false, 'existing'], ParseDependenciesWorker.jobs.sole['args']
+  end
+
+  test 'extra details still updates metadata and tags before checking an older pending job after a recent parse' do
+    record = create(:github_repository, fork: false, files_changed: true, pushed_at: 1.day.ago,
+                    dependencies_parsed_at: 1.hour.ago, dependency_job_id: 'existing')
+    stub_request(:get, "#{PARSER_DOMAIN}/api/v1/jobs/existing").to_raise(Faraday::SSLError)
+    Repository.any_instance.expects(:update_metadata_files)
+    Repository.any_instance.expects(:download_tags)
+
+    assert_raises(Faraday::SSLError) { SyncExtraDetailsWorker.new.perform(record.id) }
+  end
+
+  test 'extra details defers the first poll of a replacement for an expired job' do
+    record = create(:github_repository, fork: false, private: false, files_changed: true, pushed_at: 1.day.ago,
+                    last_synced_at: Time.current, dependency_job_id: 'expired')
+    stub_request(:get, "#{PARSER_DOMAIN}/api/v1/jobs/expired").to_return(status: 404)
+    submit = stub_request(:post, "#{PARSER_DOMAIN}/api/v1/jobs").with(query: { url: record.download_url })
+      .to_return(body: { id: 'new', status: 'queued' }.to_json)
+    Repository.any_instance.stubs(:update_metadata_files)
+    Repository.any_instance.stubs(:download_tags)
+
+    SyncExtraDetailsWorker.new.perform(record.id)
+
+    assert_requested submit, times: 1
+    assert_not_requested :get, "#{PARSER_DOMAIN}/api/v1/jobs/new"
+    assert_equal [record.id, false, 'new'], ParseDependenciesWorker.jobs.sole['args']
+  end
+
+  test 'the scheduled poll skips a parse completed by another worker' do
     record = create(:github_repository, fork: false, files_changed: true, pushed_at: 1.day.ago)
     submit = stub_request(:post, "#{PARSER_DOMAIN}/api/v1/jobs").with(query: { url: record.download_url })
       .to_return(body: { id: 'first', status: 'queued' }.to_json)
@@ -64,6 +124,7 @@ class DependencyPollingTest < ActiveSupport::TestCase
     Repository.any_instance.stubs(:download_tags)
 
     SyncExtraDetailsWorker.new.perform(record.id)
+    record.reload.parse_dependencies
     assert record.reload.dependencies_parsed_at
     ParseDependenciesWorker.perform_one
 

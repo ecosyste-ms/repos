@@ -506,7 +506,6 @@ class Repository < ApplicationRecord
     parse_dependencies
   rescue Faraday::ServerError, Faraday::TimeoutError, Faraday::ConnectionFailed
     parse_dependencies_async
-    :deferred
   end
 
   def sync_extra_details(force: false)
@@ -514,10 +513,11 @@ class Repository < ApplicationRecord
     return if fork? && !force
     return unless files_changed? || force
     if pushed_at.present? || force
-      parse_result = parse_dependencies_for_sync unless dependencies_parsed_at.present? && dependencies_parsed_at > pushed_at
+      parsed_since_push = pushed_at && dependencies_parsed_at && dependencies_parsed_at > pushed_at
+      parse_dependencies_for_sync unless parsed_since_push
       update_metadata_files
       download_tags if force || !host.kind.casecmp?('github') || tags_last_synced_at.nil? || tags_last_synced_at <= 1.month.ago
-      parse_dependencies_for_sync if dependency_job_id.present? && parse_result != :deferred
+      parse_dependencies_for_sync if parsed_since_push && dependency_job_id.present?
       sync_scorecard_async
       # sync_commit_stats
     end
