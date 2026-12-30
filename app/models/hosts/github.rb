@@ -157,7 +157,8 @@ module Hosts
 
     def download_tags(repository, &)
       tags, complete, status = fetch_tags(repository, &)
-      return :no_releases if status == :no_releases && !repository.releases.exists?
+      skip_releases = status == :no_releases && !repository.releases.exists?
+      return :no_releases if skip_releases && tags.blank?
       return complete if tags.blank?
 
       now = Time.current
@@ -204,6 +205,8 @@ module Hosts
       end
 
       repository.update_columns(tags_count: repository.tags.count)
+      return :no_releases if skip_releases
+
       complete || status == :capped
     rescue *IGNORABLE_EXCEPTIONS, Octokit::NotFound, Octokit::RepositoryUnavailable, Octokit::UnavailableForLegalReasons
       nil
@@ -343,6 +346,7 @@ module Hosts
       tags = []
       cursor = nil
       valid = true
+      no_releases = false
       max_pages.times do
         res = if cursor
           fetch_tags_graphql(repository, cursor)
@@ -351,6 +355,7 @@ module Hosts
         else
           fetch_tags_graphql(repository)
         end
+        no_releases = res&.dig(:data, :repository, :releases, :totalCount) == 0 unless cursor
         refs = res&.dig(:data, :repository, :refs)
         return [nil, false] if !refs && cursor.nil?
         return [tags, false] unless refs && refs[:nodes].is_a?(Array)
@@ -361,7 +366,7 @@ module Hosts
         info = refs[:pageInfo] || {}
         if info[:hasNextPage] == false
           return [tags, false] unless valid
-          return [tags, true, :no_releases] if tags.empty? && res.dig(:data, :repository, :releases, :totalCount) == 0
+          return [tags, true, :no_releases] if no_releases
 
           return [tags, true]
         end

@@ -573,6 +573,35 @@ class Hosts::GithubTest < ActiveSupport::TestCase
       assert_not_requested :get, %r{\Ahttps://api\.github\.com/repos/.*/releases}
     end
 
+    should 'import all pages of tags without requesting an empty release list' do
+      node = { name: 'v1', target: { __typename: 'Commit', oid: 'abc' } }
+      first = { refs: { nodes: [node], pageInfo: { hasNextPage: true, endCursor: 'next' } }, releases: { totalCount: 0 } }
+      last = { refs: { nodes: [node.merge(name: 'v2')], pageInfo: { hasNextPage: false } } }
+      stub_request(:post, 'https://api.github.com/graphql').to_return(*[first, last].map do |page|
+        { body: { data: { repository: page } }.to_json, headers: { 'Content-Type' => 'application/json' } }
+      end)
+
+      DownloadTagsWorker.new.perform(@repository.id)
+
+      assert_equal %w[v1 v2], @repository.tags.order(:name).pluck(:name)
+      assert @repository.reload.tags_last_synced_at
+      assert_not_requested :get, %r{\Ahttps://api\.github\.com/repos/.*/releases}
+    end
+
+    should 'request releases if a later tag page has errors despite an initial zero count' do
+      node = { name: 'v1', target: { __typename: 'Commit', oid: 'abc' } }
+      first = { refs: { nodes: [node], pageInfo: { hasNextPage: true, endCursor: 'next' } }, releases: { totalCount: 0 } }
+      last = { refs: { nodes: [], pageInfo: { hasNextPage: false } } }
+      Hosts::Github.any_instance.stubs(:fetch_tags_graphql)
+        .returns(data: { repository: first }).then.returns(data: { repository: last }, errors: [{ message: 'partial' }])
+      Hosts::Github.any_instance.expects(:fetch_releases).returns([[], true])
+
+      DownloadTagsWorker.new.perform(@repository.id)
+
+      assert_equal ['v1'], @repository.tags.pluck(:name)
+      assert_nil @repository.reload.tags_last_synced_at
+    end
+
     should 'import annotated and lightweight tags with their original timestamps' do
       Hosts::Github.any_instance.stubs(:fetch_random_token).returns('test-token')
       Hosts::Github.any_instance.stubs(:fetch_releases).returns([[], false])
