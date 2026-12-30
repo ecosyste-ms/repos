@@ -132,7 +132,7 @@ class Host < ApplicationRecord
     SyncRepositoryWorker.perform_async(id, full_name)
   end
 
-  def sync_repository(full_name, uuid: nil)
+  def sync_repository(full_name, uuid: nil, allow_new_forks: true)
     return if full_name.blank?
     full_name = full_name.strip
     # remove .git from the end of the full_name
@@ -161,6 +161,8 @@ class Host < ApplicationRecord
       ActiveRecord::Base.transaction do
         repo = repositories.find_by(uuid: repo_hash[:uuid]) if repo_hash[:uuid].present?
         if repo.nil?
+          next if !allow_new_forks && repo_hash[:fork]
+
           repo = repositories.new(uuid: repo_hash[:id], full_name: repo_hash[:full_name])
         end
         repo.full_name = repo_hash[:full_name] if repo.full_name&.downcase != repo_hash[:full_name]&.downcase

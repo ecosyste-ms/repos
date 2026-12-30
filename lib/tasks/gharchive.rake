@@ -1,6 +1,21 @@
 require_relative '../cron_lock'
 
 namespace :gharchive do
+  desc "Preview an hourly archive without importing or enqueueing (or FILE=path)"
+  task :preview, [:date, :hour] => :environment do |_, args|
+    importer = GharchiveImporter.new
+    stats = if ENV["FILE"].present?
+      File.open(ENV.fetch("FILE"), "rb") { |file| importer.preview(file) }
+    else
+      date = Date.iso8601(args.fetch(:date))
+      hour = Integer(args.fetch(:hour), 10)
+      raise ArgumentError, "Invalid hour" unless (0..23).cover?(hour)
+
+      importer.preview_hour(date, hour)
+    end
+    puts JSON.generate(stats)
+  end
+
   desc "Import recent push and release events from GHArchive"
   task import_recent: :environment do
     CronLock.acquire("gharchive:import_recent", ttl: 2.hours) do
@@ -84,16 +99,9 @@ namespace :gharchive do
     hour = target_time.hour
     
     puts "Testing with #{date} hour #{hour}..."
-    success = importer.import_hour(date, hour, test_mode: true, skip_if_imported: false)
-    
-    if success
-      puts "✓ Test successful!"
-      puts "Stats: #{importer.import_stats}"
-    else
-      puts "✗ Test failed!"
-    end
+    puts JSON.generate(importer.preview_hour(date, hour, limit: 100))
   end
-  
+
   desc "Analyze GHArchive event structures"
   task analyze_events: :environment do
     require 'net/http'
