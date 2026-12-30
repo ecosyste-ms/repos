@@ -1,5 +1,6 @@
 class RepositoryImportance
   SYNC_BATCHES = { "critical" => 330, "interesting" => 1_360 }.freeze
+  SYNC_QUEUES = { "critical" => "critical", "interesting" => "default" }.freeze
   SYNC_INTERVALS = { "critical" => 1.day, "interesting" => 1.week }.freeze
 
   COLUMNS = "critical, interesting, top_one, reasons, attention_percent, package_percent, score_rank, observed"
@@ -41,7 +42,7 @@ class RepositoryImportance
     cursor = REDIS.get(key).to_i
     ids = sync_ids(group, cursor: cursor, limit: limit, client: client, database: database)
     due = due_for_sync(group).where(id: ids).pluck(:id)
-    SyncImportantRepositoryWorker.perform_bulk(due.map { |id| [id, group] }) if due.any?
+    SyncImportantRepositoryWorker.set(queue: SYNC_QUEUES.fetch(group)).perform_bulk(due.map { |id| [id, group] }) if due.any?
     REDIS.set(key, ids.size < limit ? 0 : ids.last)
     due.size
   end
