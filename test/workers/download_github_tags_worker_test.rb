@@ -1,0 +1,118 @@
+require 'test_helper'
+require 'rake'
+
+class DownloadGithubTagsWorkerTest < ActiveSupport::TestCase
+  setup do
+    Rails.application.load_tasks unless Rake::Task.task_defined?('repositories:sync_important')
+    SidekiqUniqueJobs.config.stubs(:lock_prefix).returns("tag-refresh:#{SecureRandom.uuid}")
+    Hosts::Github.any_instance.stubs(:fetch_random_token).returns(nil)
+    @github = create(:github_host)
+    @endpoint = 'https://api.github.com/graphql'
+    @json = { 'Content-Type' => 'application/json' }
+    [DownloadGithubTagsWorker, DownloadTagsWorker].each(&:clear)
+  end
+
+  teardown do
+    [DownloadGithubTagsWorker, DownloadTagsWorker].each(&:clear)
+  end
+
+  test 'overdue tag checks progress even when both metadata queues are paused' do
+    critical = Array.new(11) { project(tags_last_synced_at: 2.days.ago) }
+    fresh = project(tags_last_synced_at: 1.hour.ago)
+    weekly = project(tags_last_synced_at: 2.days.ago)
+    private_repo = project(private: true)
+    removed = project(status: 'Removed')
+    other = %i[gitlab_host gitea_host forgejo_host bitbucket_host].map do |kind|
+      project(host: create(kind), tags_last_synced_at: 8.days.ago)
+    end
+    unsupported = project(host: create(:sourcehut_host))
+    Sidekiq::Queue.stubs(:new).returns(stub(latency: 600))
+    Sidekiq::Queue.stubs(:new).with('tags').returns(stub(latency: 0))
+    CronLock.expects(:acquire).yields
+    ClickhouseClient.stubs(:from_env).returns(stub)
+    { 'critical' => critical + [fresh, private_repo, removed], 'interesting' => other + [weekly, unsupported] }.each do |group, repos|
+      key = "repositories:importance_tags:#{group}"
+      REDIS.expects(:get).with(key).returns('123')
+      RepositoryImportance.expects(:sync_ids).with(group, has_entries(cursor: 123)).returns(repos.map(&:id))
+      REDIS.expects(:set).with(key, 0)
+    end
+
+    Rake::Task['repositories:sync_important'].execute
+
+    assert_equal critical.map(&:id).each_slice(10).map { |ids| [ids, 'critical'] }, DownloadGithubTagsWorker.jobs.pluck('args')
+    assert_equal other.map(&:id).sort, DownloadTagsWorker.jobs.pluck('args').map(&:first).sort
+    other.first.update_column(:tags_last_synced_at, Time.current)
+    other.last.update_column(:private, true)
+    other[1, 2].each do |repo|
+      REDIS.stubs(:get).with("#{repo.host.kind}_token:#{repo.host_id}").returns(nil)
+      stub_request(:get, "#{repo.host.url}/api/v1/repos/#{repo.full_name}/tags")
+        .to_return(headers: @json, body: [{ name: 'v1', commit: { sha: 'abc', created: '2026-01-01' } }].to_json)
+    end
+    DownloadTagsWorker.drain
+    assert_equal [0, 1, 1, 0], other.map { |repo| repo.tags.count }
+  end
+
+  test 'one request covers due GitHub projects and pagination stays with the correct repository' do
+    repo = project
+    empty = project(fork: true)
+    fresh = project(tags_last_synced_at: 1.minute.ago)
+    hidden = project(private: true)
+    pages = { "r#{repo.id}" => page('v2', more: true), "r#{empty.id}" => page }
+    first = stub_request(:post, @endpoint).with do |request|
+      query = JSON.parse(request.body)['query']
+      query.include?("r#{repo.id}: repository") && query.include?("r#{empty.id}: repository") &&
+        query.scan('repository(').size == 2
+    end.to_return(headers: @json, body: { data: pages }.to_json)
+    second = stub_request(:post, @endpoint).with do |request|
+      query = JSON.parse(request.body)['query']
+      query.include?('after: "cursor"') && query.include?(repo.project_name) && !query.include?(empty.project_name)
+    end.to_return(headers: @json, body: { data: { repository: page('v1') } }.to_json)
+    stub_request(:get, "https://api.github.com/repos/#{repo.full_name}/releases")
+      .with(query: { per_page: '100' }).to_return(headers: @json, body: '[]')
+
+    DownloadGithubTagsWorker.new.perform([repo.id, empty.id, fresh.id, hidden.id], 'critical')
+
+    assert_requested first, times: 1
+    assert_requested second, times: 1
+    assert_equal %w[v1 v2], repo.tags.order(:name).pluck(:name)
+    assert_equal 2, repo.reload.tags_count
+    assert empty.reload.tags_last_synced_at
+    assert_empty empty.tags
+    assert_nil hidden.reload.tags_last_synced_at
+  end
+
+  test 'an error on one alias preserves its data and retries only that repository' do
+    good = project
+    bad = project
+    old = create(:tag, repository: bad, name: 'old', sha: 'abc')
+    pages = { "r#{good.id}" => page, "r#{bad.id}" => page('partial') }
+    errors = [{ path: ["r#{bad.id}", 'refs'], message: 'unavailable' }]
+    stub_request(:post, @endpoint).to_return(headers: @json, body: { data: pages, errors: errors }.to_json)
+
+    DownloadGithubTagsWorker.new.perform([good.id, bad.id], 'critical')
+
+    assert good.reload.tags_last_synced_at
+    assert_nil bad.reload.tags_last_synced_at
+    assert_equal [old.id], bad.tags.pluck(:id)
+    assert_equal [[bad.id, 'critical']], DownloadTagsWorker.jobs.pluck('args')
+  end
+
+  test 'a gateway timeout falls back to individual checks without marking the batch fresh' do
+    ids = [project.id, project.id]
+    stub_request(:post, @endpoint).to_return(status: 502)
+
+    DownloadGithubTagsWorker.new.perform(ids, 'interesting')
+
+    assert_equal ids.sort, DownloadTagsWorker.jobs.pluck('args').map(&:first).sort
+    assert_equal [nil, nil], Repository.where(id: ids).pluck(:tags_last_synced_at)
+  end
+
+  def project(**attrs)
+    create(:repository, host: @github, private: false, last_synced_at: Time.current, **attrs)
+  end
+
+  def page(name = nil, more: false)
+    nodes = name ? [{ name: name, target: { __typename: 'Commit', oid: name, committer: { date: '2026-01-01' } } }] : []
+    { refs: { nodes: nodes, pageInfo: { hasNextPage: more, endCursor: 'cursor' } }, releases: { totalCount: 0 } }
+  end
+end

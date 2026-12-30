@@ -29,6 +29,7 @@ class RepositoriesRakeTest < ActiveSupport::TestCase
     test "important sync queues #{group} while #{blocked_queue} is ten minutes behind" do
       repository = create(:github_repository, private: false, last_synced_at: 8.days.ago)
       queue = group == 'critical' ? 'critical' : 'default'
+      Sidekiq::Queue.expects(:new).with("tags").returns(stub(latency: 600.0))
       Sidekiq::Queue.expects(:new).with(blocked_queue).returns(stub(latency: 600.0))
       Sidekiq::Queue.expects(:new).with(queue).returns(stub(latency: 0))
       SidekiqUniqueJobs.config.stubs(:enabled).returns(false)
@@ -48,6 +49,7 @@ class RepositoriesRakeTest < ActiveSupport::TestCase
   end
 
   test 'important sync queues both groups when the default queue is large but moving' do
+    Sidekiq::Queue.expects(:new).with("tags").returns(stub(latency: 600.0))
     Sidekiq::Queue.expects(:new).with('critical').returns(stub(latency: 0))
     Sidekiq::Queue.expects(:new).with('default').returns(stub(size: 13_000, latency: 123.0))
     RepositoryImportance.expects(:enqueue_sync_batch).with('critical')
