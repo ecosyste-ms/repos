@@ -13,6 +13,17 @@ class GharchiveImporterTest < ActiveSupport::TestCase
     SidekiqUniqueJobs.config.enabled = @unique_jobs_enabled
   end
 
+  test 'tag creation triggers one check without counting a release' do
+    repo = create(:repository, host: @host, full_name: 'owner/repo', last_synced_at: Time.current)
+    tag = { type: 'CreateEvent', repo: { name: 'owner/repo' }, payload: { ref_type: 'tag' } }
+    stub_archive([tag, tag, tag.merge(repo: { name: 'owner/branch' }, payload: { ref_type: 'branch' })])
+
+    assert GharchiveImporter.new(@host).import_hour(Date.new(2026, 11, 1), 3)
+    assert_equal [['tags', [repo.id]]], DownloadTagsWorker.jobs.pluck('queue', 'args')
+    assert_empty PingWorker.jobs
+    assert_equal 0, Import.sole.releases_synced_count
+  end
+
   test 'downloads tags for a repository with a release event' do
     repository = create(:repository, host: @host, full_name: 'owner/repo')
     stub_archive([{ type: 'ReleaseEvent', repo: { name: 'owner/repo' } }])

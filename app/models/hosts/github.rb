@@ -156,9 +156,9 @@ module Hosts
     end
 
     def download_tags(repository, &)
-      tags, complete, no_releases = fetch_tags(repository, &)
-      return :no_releases if no_releases && !repository.releases.exists?
-      return unless tags.present?
+      tags, complete, status = fetch_tags(repository, &)
+      return :no_releases if status == :no_releases && !repository.releases.exists?
+      return complete if tags.blank?
 
       now = Time.current
       existing_tags = repository.tags.pluck(:name, :sha).to_h
@@ -203,14 +203,15 @@ module Hosts
         end
       end
 
-      repository.update_columns(tags_last_synced_at: now, tags_count: repository.tags.count)
+      repository.update_columns(tags_count: repository.tags.count)
+      complete || status == :capped
     rescue *IGNORABLE_EXCEPTIONS, Octokit::NotFound, Octokit::RepositoryUnavailable, Octokit::UnavailableForLegalReasons
       nil
     end
 
     def download_releases(repository)
       releases, complete = fetch_releases(repository)
-      return if releases.empty? && !complete
+      return :failed if releases.empty? && !complete
 
       # Get existing release UUIDs in one query
       release_uuids = releases.map { |release| release[:uuid].to_s }
@@ -279,7 +280,7 @@ module Hosts
 
       nil
     rescue *IGNORABLE_EXCEPTIONS, Octokit::NotFound, Octokit::RepositoryUnavailable, Octokit::UnavailableForLegalReasons
-      nil
+      :failed
     end
 
     def fetch_releases(repository, max_pages: 10)
@@ -352,20 +353,22 @@ module Hosts
         end
         refs = res&.dig(:data, :repository, :refs)
         return [nil, false] if !refs && cursor.nil?
-        break unless refs && refs[:nodes].is_a?(Array)
+        return [tags, false] unless refs && refs[:nodes].is_a?(Array)
 
         page = map_tags(refs[:nodes])
         tags.concat(page)
         valid &&= res[:errors].blank? && page.size == refs[:nodes].size
         info = refs[:pageInfo] || {}
         if info[:hasNextPage] == false
-          no_releases = valid && tags.empty? && res.dig(:data, :repository, :releases, :totalCount) == 0
-          return [tags, valid, no_releases]
+          return [tags, false] unless valid
+          return [tags, true, :no_releases] if tags.empty? && res.dig(:data, :repository, :releases, :totalCount) == 0
+
+          return [tags, true]
         end
-        break unless info[:hasNextPage] == true && info[:endCursor].present?
+        return [tags, false] unless info[:hasNextPage] == true && info[:endCursor].present?
         cursor = info[:endCursor]
       end
-      [tags, false, false]
+      [tags, false, valid ? :capped : nil]
     end
 
     def fetch_tags_graphql(repository, cursor = nil)

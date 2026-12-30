@@ -622,7 +622,7 @@ class Hosts::GithubTest < ActiveSupport::TestCase
       assert_empty @repository.releases.reload
     end
 
-    should 'sync releases and record the attempt when the tag fetch returns nothing' do
+    should 'sync releases without advancing freshness when the tag fetch fails' do
       @repository.update_columns(tags_count: nil, tags_last_synced_at: nil)
       Hosts::Github.any_instance.stubs(:fetch_tags).returns([nil, false])
       Hosts::Github.any_instance.stubs(:fetch_releases).returns([[
@@ -633,17 +633,17 @@ class Hosts::GithubTest < ActiveSupport::TestCase
 
       @repository.reload
       assert @repository.releases.exists?(uuid: '1')
-      assert_operator @repository.tags_last_synced_at, :>, 1.minute.ago
+      assert_nil @repository.tags_last_synced_at
     end
 
-    should 'record the attempt when the tag fetch raises an ignored error' do
+    should 'leave tags due when the tag fetch raises an ignored error' do
       @repository.update_columns(tags_last_synced_at: nil)
       Hosts::Github.any_instance.stubs(:fetch_tags).raises(Octokit::NotFound)
       Hosts::Github.any_instance.stubs(:fetch_releases).returns([[], false])
 
       DownloadTagsWorker.new.perform(@repository.id)
 
-      assert_operator @repository.reload.tags_last_synced_at, :>, 1.minute.ago
+      assert_nil @repository.reload.tags_last_synced_at
     end
 
     should 'remove stored releases when GitHub returns a complete empty list' do

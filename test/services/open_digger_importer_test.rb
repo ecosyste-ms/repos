@@ -16,6 +16,17 @@ class OpenDiggerImporterTest < ActiveSupport::TestCase
     SidekiqUniqueJobs.config.enabled = @enabled
   end
 
+  test 'tag creation and release events share a check for a recently synced repository' do
+    repo = create(:repository, host: @host, full_name: 'owner/repo', last_synced_at: Time.current)
+    events = [event('CreateEvent', 'owner/repo', 'tag'), event('ReleaseEvent', 'owner/repo'),
+              event('CreateEvent', 'owner/other', 'tag')]
+    stub_request(:get, @url).to_return(body: archive(events))
+
+    stats = @importer.process(enqueue: true)
+    assert_equal [2, 1, 1], stats.values_at(:repositories_processed, :repositories_with_releases, :tag_jobs)
+    assert_equal [['tags', [repo.id]]], DownloadTagsWorker.jobs.pluck('queue', 'args')
+  end
+
   test 'previews and imports every eligible repository across batches' do
     recent = create(:repository, host: @host, full_name: 'Owner/Recent', tags_last_synced_at: 1.minute.ago, last_synced_at: 1.day.ago)
     events = [
