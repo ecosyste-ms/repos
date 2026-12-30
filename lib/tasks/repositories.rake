@@ -4,9 +4,8 @@ namespace :repositories do
   desc 'Refresh critical and other interesting repositories'
   task sync_important: :environment do
     CronLock.acquire("repositories:sync_important", ttl: 10.minutes) do
-      queue = Sidekiq::Queue.new('default')
-      RepositoryImportance::SYNC_BATCHES.each_key do |group|
-        break if queue.latency >= 10.minutes
+      RepositoryImportance::SYNC_QUEUES.each do |group, queue|
+        next if Sidekiq::Queue.new(queue).latency >= 10.minutes
         RepositoryImportance.enqueue_sync_batch(group)
       end
     end
