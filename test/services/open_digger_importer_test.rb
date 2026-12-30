@@ -1,0 +1,121 @@
+require 'test_helper'
+
+class OpenDiggerImporterTest < ActiveSupport::TestCase
+  setup do
+    @host = create(:github_host)
+    @importer = OpenDiggerImporter.new(Time.utc(2026, 12, 30, 6))
+    @key = 'opendigger:imported:2026-12-30-6.json.gz'
+    @url = 'https://gharchive.open-digger.net/2026-12-30-6.json.gz'
+    @enabled = SidekiqUniqueJobs.config.enabled
+    SidekiqUniqueJobs.config.enabled = false
+    [PingWorker, SyncRepositoryWorker, UpdateRepositoryWorker, DownloadTagsWorker].each(&:clear)
+  end
+
+  teardown do
+    [PingWorker, SyncRepositoryWorker, UpdateRepositoryWorker, DownloadTagsWorker].each(&:clear)
+    SidekiqUniqueJobs.config.enabled = @enabled
+  end
+
+  test 'previews and imports every eligible repository across batches' do
+    recent = create(:repository, host: @host, full_name: 'Owner/Recent', last_synced_at: 1.day.ago)
+    events = [
+      event('PushEvent', 'owner/reused'),
+      event('PublicEvent', 'Owner/Reused'),
+      event('CreateEvent', 'owner/new', 'repository'),
+      event('CreateEvent', 'owner/branch', 'branch'),
+      event('PublicEvent', 'owner/recent'),
+      event('ReleaseEvent', 'owner/Recent'),
+      event('PublicEvent', 'owner/bad/path')
+    ]
+    events.concat(1_100.times.map { |i| event('PushEvent', "owner/active#{i}") })
+    stub_request(:get, @url).to_return(body: archive(events))
+    REDIS.expects(:exists?).with(@key).returns(false, true).twice
+    REDIS.expects(:set).with(@key, '1', ex: 7.days.to_i).once
+
+    preview = @importer.preview
+    assert_equal [1_103, 1, 1_102, 1], preview.values_at(:repositories_processed, :recent, :ping_jobs, :tag_jobs)
+    assert_equal 1_102, preview[:unknown]
+    assert_empty PingWorker.jobs
+    assert_empty DownloadTagsWorker.jobs
+    assert_equal preview.merge(pings_enqueued: 1_102, tags_enqueued: 1), @importer.import
+    assert @importer.import[:skipped]
+    assert_equal ['ping'], PingWorker.jobs.pluck('queue').uniq
+    names = PingWorker.jobs.map { |job| job['args'][1] }
+    assert_equal ['owner/reused', 'owner/new'], names.take(2)
+    assert_equal 1_100, names.grep(%r{\Aowner/active}).uniq.size
+    assert_equal [[recent.id]], DownloadTagsWorker.jobs.pluck('args')
+    assert_empty Import.all
+  end
+
+  test 'distinguishes stale, removed and unknown releases from recent pushes' do
+    old = create(:repository, host: @host, full_name: 'Owner/Old', last_synced_at: 8.days.ago)
+    create(:repository, host: @host, full_name: 'Owner/Recent', last_synced_at: 1.hour.ago)
+    create(:repository, host: @host, full_name: 'Owner/Gone', status: 'Removed', last_synced_at: 1.hour.ago)
+    events = [event('ReleaseEvent', 'owner/old'), event('PushEvent', 'owner/recent'),
+              event('ReleaseEvent', 'owner/gone'), event('ReleaseEvent', 'owner/new')]
+    stub_request(:get, @url).to_return(body: archive(events))
+    REDIS.stubs(:exists?).with(@key).returns(false)
+    REDIS.stubs(:set).with(@key, '1', ex: 7.days.to_i)
+
+    stats = @importer.import
+    assert_equal [1, 1, 1, 1], stats.values_at(:recent, :stale, :removed, :unknown)
+    assert_equal %w[owner/old owner/gone owner/new], PingWorker.jobs.map { |job| job['args'][1] }
+    assert_equal [[old.id]], DownloadTagsWorker.jobs.pluck('args')
+  end
+
+  test 'refreshes known forks but only creates a new fork on an independent ping' do
+    create(:owner, host: @host, login: 'owner')
+    known = create(:repository, host: @host, full_name: 'owner/known', fork: true, last_synced_at: 8.days.ago)
+    events = [event('PushEvent', known.full_name), event('PublicEvent', 'owner/fork'), event('PublicEvent', 'owner/source')]
+    stub_request(:get, @url).to_return(body: archive(events))
+    REDIS.stubs(:exists?).with(@key).returns(false)
+    REDIS.stubs(:set).with(@key, '1', ex: 7.days.to_i)
+    attributes = { owner: 'owner', created_at: 1.day.ago, updated_at: 1.hour.ago, fork: true, uuid: '123', full_name: 'owner/fork' }
+    Hosts::Github.any_instance.stubs(:fetch_repository).with('owner/fork').returns(attributes)
+    Hosts::Github.any_instance.stubs(:fetch_repository).with('owner/source')
+      .returns(attributes.merge(fork: false, uuid: '456', full_name: 'owner/source'))
+
+    @importer.import
+    PingWorker.drain
+    SyncRepositoryWorker.drain
+
+    assert_equal [[known.id, false]], UpdateRepositoryWorker.jobs.pluck('args')
+    assert_nil @host.find_repository('owner/fork')
+    assert @host.find_repository('owner/source')
+
+    PingWorker.new.perform(@host.name, 'owner/fork', false)
+    SyncRepositoryWorker.drain
+    assert @host.find_repository('owner/fork').fork?
+  end
+
+  test 'recognizes a renamed fork by GitHub ID' do
+    create(:owner, host: @host, login: 'owner')
+    known = create(:repository, host: @host, full_name: 'owner/old', owner: 'owner', uuid: '789', fork: true)
+    stub_request(:get, @url).to_return(body: archive([event('PushEvent', 'owner/renamed')]))
+    REDIS.stubs(:exists?).with(@key).returns(false)
+    REDIS.stubs(:set).with(@key, '1', ex: 7.days.to_i)
+    Hosts::Github.any_instance.stubs(:fetch_repository).with('owner/renamed')
+      .returns(owner: 'owner', created_at: 1.day.ago, updated_at: 1.hour.ago, fork: true, uuid: '789', full_name: 'owner/renamed')
+
+    @importer.import
+    PingWorker.drain
+    SyncRepositoryWorker.drain
+    assert_equal 'owner/renamed', known.reload.full_name
+  end
+
+  test 'leaves an incomplete archive retryable' do
+    stub_request(:get, @url).to_return(body: archive([event('PublicEvent', 'owner/new')])[0...-5])
+    REDIS.expects(:exists?).with(@key).returns(false)
+    REDIS.expects(:set).never
+    assert_raises(Zlib::Error) { @importer.import }
+    assert_empty PingWorker.jobs
+  end
+
+  def event(type, name, ref_type = nil)
+    { type: type, repo: { name: name }, payload: { ref_type: ref_type } }
+  end
+
+  def archive(events)
+    ActiveSupport::Gzip.compress(events.map(&:to_json).join("\n"))
+  end
+end

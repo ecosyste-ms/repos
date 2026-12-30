@@ -5,6 +5,7 @@ class Repository < ApplicationRecord
   INACTIVE_SYNC_BATCH_SIZE = 3_000
   INACTIVE_SYNC_CURSOR_KEY = 'repositories:inactive_sync_cursor'
   INACTIVE_SYNC_END_ID_KEY = 'repositories:inactive_sync_end_id'
+  SYNC_FRESHNESS = 1.week
 
   belongs_to :host
   include CachedHost
@@ -257,7 +258,7 @@ class Repository < ApplicationRecord
   end
 
   def recently_synced?
-    last_synced_at.present? && last_synced_at > 1.week.ago
+    last_synced_at.present? && last_synced_at > SYNC_FRESHNESS.ago
   end
 
   def inactive_sync_due?
