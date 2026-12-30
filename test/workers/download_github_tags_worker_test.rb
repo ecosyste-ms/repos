@@ -9,11 +9,115 @@ class DownloadGithubTagsWorkerTest < ActiveSupport::TestCase
     @github = create(:github_host)
     @endpoint = 'https://api.github.com/graphql'
     @json = { 'Content-Type' => 'application/json' }
-    [DownloadGithubTagsWorker, DownloadTagsWorker].each(&:clear)
+    [DownloadGithubTagsWorker, DownloadTagsWorker, ParseTagDependenciesWorker, SyncRepositoryWorker].each(&:clear)
   end
 
   teardown do
-    [DownloadGithubTagsWorker, DownloadTagsWorker].each(&:clear)
+    [DownloadGithubTagsWorker, DownloadTagsWorker, ParseTagDependenciesWorker, SyncRepositoryWorker].each(&:clear)
+  end
+
+  test 'the Actions task checks each repository once and parses outstanding tags even after a recent check' do
+    fresh = project(full_name: 'org/fresh', tags_last_synced_at: 1.hour.ago)
+    pending = create(:tag, repository: fresh)
+    create(:tag, repository: fresh, dependencies_parsed_at: Time.current)
+    due = Array.new(11) { |i| project(full_name: "org/repo#{i}", owner: 'org', tags_last_synced_at: 1.day.ago) }
+    names = due.map(&:full_name) + ['ORG/repo0/setup', 'org/fresh', 'org/missing/build']
+    Repository.stubs(:github_actions_package_names).returns(names.to_set)
+    CronLock.expects(:acquire).yields
+    queries = []
+    stub_request(:post, @endpoint).to_return do |request|
+      ids = JSON.parse(request.body)['query'].scan(/r(\d+): repository/).flatten.map(&:to_i)
+      queries << ids
+      data = ids.to_h { |id| ["r#{id}", page('v1')] }
+      { headers: @json, body: { data: data }.to_json }
+    end
+    Hosts::Github.any_instance.stubs(:fetch_releases).returns([[], true])
+
+    Rake::Task['repositories:fetch_dependencies_for_github_actions_tags'].execute
+
+    assert_equal [10, 1], queries.map(&:size)
+    assert_equal due.map(&:id).sort, queries.flatten.sort
+    assert_equal [[@github.id, 'org/missing']], SyncRepositoryWorker.jobs.pluck('args')
+    imported = Tag.where(repository: due).pluck(:id)
+    assert_equal 11, imported.size
+    assert_equal (imported + [pending.id]).sort, ParseTagDependenciesWorker.jobs.pluck('args').flatten.sort
+  end
+
+  test 'the Actions task retries a failed alias individually before scheduling parses' do
+    good = project
+    bad = project
+    Repository.stubs(:github_actions_package_names).returns([good.full_name, bad.full_name])
+    CronLock.expects(:acquire).yields
+    batch = { data: { "r#{good.id}" => page, "r#{bad.id}" => nil }, errors: [{ path: ["r#{bad.id}"] }] }
+    stub_request(:post, @endpoint).to_return(headers: @json, body: batch.to_json)
+    single = stub_request(:post, @endpoint).with { |r| JSON.parse(r.body)['query'].include?('{ repository(') }
+      .to_return(headers: @json, body: { data: { repository: page('v2') } }.to_json)
+    Hosts::Github.any_instance.stubs(:fetch_releases).returns([[], true])
+
+    Rake::Task['repositories:fetch_dependencies_for_github_actions_tags'].execute
+
+    assert_requested single, times: 1
+    assert good.reload.tags_last_synced_at
+    assert_equal [bad.tags.sole.id], ParseTagDependenciesWorker.jobs.sole['args']
+  end
+
+  [401, 503].each do |status|
+    test "the Actions task retries a failed batch (#{status}) once per distinct repository" do
+      repo = project
+      RepositoryPreviousName.create!(host: @github, repository: repo, full_name: 'old/name')
+      Repository.stubs(:github_actions_package_names).returns([repo.full_name, 'old/name'])
+      CronLock.expects(:acquire).yields
+      query = stub_request(:post, @endpoint).to_return(status: status).then
+        .to_return(headers: @json, body: { data: { repository: page('v1') } }.to_json)
+      Hosts::Github.any_instance.stubs(:fetch_releases).returns([[], true])
+
+      Rake::Task['repositories:fetch_dependencies_for_github_actions_tags'].execute
+
+      assert_requested query, times: 2
+      assert_equal [repo.tags.sole.id], ParseTagDependenciesWorker.jobs.sole['args']
+    end
+  end
+
+  test 'an entirely fresh Actions batch still schedules outstanding parses' do
+    repo = project(tags_last_synced_at: 1.hour.ago)
+    tag = create(:tag, repository: repo)
+    Repository.stubs(:github_actions_package_names).returns([repo.full_name])
+    CronLock.expects(:acquire).yields
+
+    Rake::Task['repositories:fetch_dependencies_for_github_actions_tags'].execute
+
+    assert_not_requested :post, @endpoint
+    assert_equal [tag.id], ParseTagDependenciesWorker.jobs.sole['args']
+  end
+
+  test 'a rate limited Actions batch still parses stored tags without individual requests' do
+    repos = [project, project]
+    tag = create(:tag, repository: repos.first)
+    Repository.stubs(:github_actions_package_names).returns(repos.map(&:full_name))
+    CronLock.expects(:acquire).yields
+    query = stub_request(:post, @endpoint).to_return(headers: @json, body: { errors: [{ type: 'RATE_LIMITED' }] }.to_json)
+
+    Rake::Task['repositories:fetch_dependencies_for_github_actions_tags'].execute
+
+    assert_requested query, times: 1
+    assert_equal [tag.id], ParseTagDependenciesWorker.jobs.sole['args']
+    assert_nil repos.first.reload.tags_last_synced_at
+  end
+
+  test 'a missing Actions repository does not prevent importing the other aliases' do
+    good = project
+    missing = project
+    Repository.stubs(:github_actions_package_names).returns([good.full_name, missing.full_name])
+    CronLock.expects(:acquire).yields
+    data = { "r#{good.id}" => page, "r#{missing.id}" => nil }
+    errors = [{ type: 'NOT_FOUND', path: ["r#{missing.id}"] }]
+    query = stub_request(:post, @endpoint).to_return(headers: @json, body: { data: data, errors: errors }.to_json)
+
+    Rake::Task['repositories:fetch_dependencies_for_github_actions_tags'].execute
+
+    assert_requested query, times: 1
+    assert good.reload.tags_last_synced_at
+    assert_nil missing.reload.tags_last_synced_at
   end
 
   test 'overdue tag checks progress even when both metadata queues are paused' do

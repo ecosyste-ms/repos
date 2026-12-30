@@ -54,7 +54,7 @@ class RepositoryImportance
     process_batch(group, "importance_tags", client, database) do |ids|
       due = due_for_tags(group).where(id: ids).pluck(:id, "hosts.kind")
       github, others = due.partition { |_, kind| kind.casecmp?("github") }
-      batches = github.map(&:first).sort.each_slice(10).map { |batch| [batch, group] }
+      batches = github.map(&:first).sort.each_slice(Hosts::Github::TAG_BATCH_SIZE).map { |batch| [batch, group] }
       DownloadGithubTagsWorker.perform_bulk(batches) if batches.any?
       DownloadTagsWorker.perform_bulk(others.map { |id, _| [id, group] }) if others.any?
       due.size

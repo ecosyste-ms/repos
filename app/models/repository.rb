@@ -763,16 +763,21 @@ class Repository < ApplicationRecord
 
     host = Host.find_by_name("GitHub")
 
-    repo_names.each do |repo_name|
-      repo = host.find_repository(repo_name)
-      if repo.nil?
-        host.sync_repository_async(repo_name)
-        next
+    # Actions in subdirectories share the repository's tags.
+    names = repo_names.lazy.map { |name| name.split('/', 3).first(2).join('/') }.uniq(&:downcase)
+    repositories = names.filter_map do |name|
+      repo = host.find_repository(name)
+      host.sync_repository_async(name) unless repo
+      repo
+    end
+
+    cutoff = 12.hours.ago
+    repositories.uniq(&:id).each_slice(Hosts::Github::TAG_BATCH_SIZE) do |batch|
+      due = batch.reject { |repo| repo.tags_last_synced_at && repo.tags_last_synced_at > cutoff }
+      host.host_instance.download_tag_batch(due) do |repo, error|
+        repo.download_tags unless %w[NOT_FOUND RATE_LIMITED].include?(error)
       end
-      repo.download_tags
-      repo.tags.each do |tag|
-        tag.parse_dependencies_async if tag.dependencies_parsed_at.nil?
-      end
+      Tag.where(repository_id: batch.map(&:id), dependencies_parsed_at: nil).find_each(&:parse_dependencies_async)
     end
   end
 
