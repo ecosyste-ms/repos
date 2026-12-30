@@ -528,12 +528,16 @@ class Repository < ApplicationRecord
     host.get_file_list(self)
   end
 
-  def download_tags
-    # Stamped before fetching so empty or failed fetches still leave the head of the cron queue
+  def download_tags(&)
+    previous = tags_last_synced_at
     update_columns(tags_last_synced_at: Time.current)
-    return if host.download_tags(self) == :no_releases
+    return if host.download_tags(self, &) == :no_releases
     host.download_releases(self)
     cleanup_duplicate_releases
+  rescue StandardError
+    # Leave retries eligible without undoing a concurrent refresh.
+    self.class.where(id: id, tags_last_synced_at: tags_last_synced_at).update_all(tags_last_synced_at: previous)
+    raise
   end
 
   def download_releases

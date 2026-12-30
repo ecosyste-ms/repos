@@ -155,8 +155,8 @@ module Hosts
       nil
     end
 
-    def download_tags(repository)
-      tags, complete, no_releases = fetch_tags(repository)
+    def download_tags(repository, &)
+      tags, complete, no_releases = fetch_tags(repository, &)
       return :no_releases if no_releases && !repository.releases.exists?
       return unless tags.present?
 
@@ -343,7 +343,13 @@ module Hosts
       cursor = nil
       valid = true
       max_pages.times do
-        res = cursor ? fetch_tags_graphql(repository, cursor) : fetch_tags_graphql(repository)
+        res = if cursor
+          fetch_tags_graphql(repository, cursor)
+        elsif block_given?
+          yield
+        else
+          fetch_tags_graphql(repository)
+        end
         refs = res&.dig(:data, :repository, :refs)
         return [nil, false] if !refs && cursor.nil?
         break unless refs && refs[:nodes].is_a?(Array)
@@ -363,15 +369,25 @@ module Hosts
     end
 
     def fetch_tags_graphql(repository, cursor = nil)
-      query = <<-GRAPHQL
-        {
-          repository(owner: "#{repository.owner}", name: "#{repository.project_name}") {
+      tag_query("{ #{tag_field(repository, cursor)} }")
+    end
+
+    def fetch_tag_pages(repositories)
+      fields = repositories.map { |repo| "r#{repo.id}: #{tag_field(repo)}" }
+      tag_query("{ #{fields.join(" ")} }")
+    rescue Octokit::ServerError, Faraday::TimeoutError, Faraday::ConnectionFailed
+      {}
+    end
+
+    def tag_field(repository, cursor = nil)
+      <<~GRAPHQL
+          repository(owner: #{repository.owner.to_json}, name: #{repository.project_name.to_json}) {
             #{'releases(first: 1) { totalCount }' unless cursor}
             refs(
               refPrefix: "refs/tags/"
               orderBy: {field: TAG_COMMIT_DATE, direction: DESC}
               first: 100
-              #{", after: \"#{cursor}\"" if cursor.present?}
+              #{", after: #{cursor.to_json}" if cursor.present?}
             ) {
               pageInfo{
                 startCursor
@@ -406,8 +422,10 @@ module Hosts
               }
             }
           }
-        }
       GRAPHQL
+    end
+
+    def tag_query(query)
       response = api_client.agent.call(:post, "/graphql", { query: query }.to_json)
       JSON.parse(response.body, symbolize_names: true)
     end

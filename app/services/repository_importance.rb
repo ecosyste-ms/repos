@@ -37,14 +37,37 @@ class RepositoryImportance
   end
 
   def self.enqueue_sync_batch(group, client: ClickhouseClient.from_env, database: "repos_importance")
+    process_batch(group, "importance_sync", client, database) do |ids|
+      due = due_for_sync(group).where(id: ids).pluck(:id)
+      SyncImportantRepositoryWorker.set(queue: SYNC_QUEUES.fetch(group)).perform_bulk(due.map { |id| [id, group] }) if due.any?
+      due.size
+    end
+  end
+
+  def self.due_for_tags(group)
+    Repository.visible_for_listing
+      .where("repositories.tags_last_synced_at IS NULL OR repositories.tags_last_synced_at <= ?", SYNC_INTERVALS.fetch(group).ago)
+      .where("lower(hosts.kind) IN (?)", %w[github gitlab gitea forgejo bitbucket])
+  end
+
+  def self.enqueue_tag_batch(group, client: ClickhouseClient.from_env, database: "repos_importance")
+    process_batch(group, "importance_tags", client, database) do |ids|
+      due = due_for_tags(group).where(id: ids).pluck(:id, "hosts.kind")
+      github, others = due.partition { |_, kind| kind.casecmp?("github") }
+      batches = github.map(&:first).sort.each_slice(10).map { |batch| [batch, group] }
+      DownloadGithubTagsWorker.perform_bulk(batches) if batches.any?
+      DownloadTagsWorker.perform_bulk(others.map { |id, _| [id, group] }) if others.any?
+      due.size
+    end
+  end
+
+  def self.process_batch(group, purpose, client, database)
     limit = SYNC_BATCHES.fetch(group)
-    key = "repositories:importance_sync:#{group}"
-    cursor = REDIS.get(key).to_i
-    ids = sync_ids(group, cursor: cursor, limit: limit, client: client, database: database)
-    due = due_for_sync(group).where(id: ids).pluck(:id)
-    SyncImportantRepositoryWorker.set(queue: SYNC_QUEUES.fetch(group)).perform_bulk(due.map { |id| [id, group] }) if due.any?
+    key = "repositories:#{purpose}:#{group}"
+    ids = sync_ids(group, cursor: REDIS.get(key).to_i, limit: limit, client: client, database: database)
+    result = yield ids
     REDIS.set(key, ids.size < limit ? 0 : ids.last)
-    due.size
+    result
   end
 
   def self.find(id, client: ClickhouseClient.from_env, database: "repos_importance")

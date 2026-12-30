@@ -279,8 +279,8 @@ class Host < ApplicationRecord
     update(status: 'error', status_checked_at: Time.current, last_error: e.message)
   end
 
-  def download_tags(repository)
-    result = host_instance.download_tags(repository)
+  def download_tags(repository, &)
+    result = host_instance.download_tags(repository, &)
     repository.set_latest_tag_published_at
     repository.set_latest_tag_name
     repository.save if repository.changed?
