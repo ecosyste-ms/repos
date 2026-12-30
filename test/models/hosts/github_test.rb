@@ -468,7 +468,7 @@ class Hosts::GithubTest < ActiveSupport::TestCase
 
       assert_requested query, times: 1
       assert_requested(:post, 'https://api.github.com/graphql') { |r| JSON.parse(r.body)['query'].include?('totalCount') }
-      assert_not_requested :get, %r{api.github.com/repos/.*/releases}
+      assert_not_requested :get, %r{\Ahttps://api\.github\.com/repos/.*/releases}
     end
 
     should 'fetch releases when the GraphQL response has errors despite a zero count' do
