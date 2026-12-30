@@ -8,11 +8,11 @@ class OpenDiggerImporterTest < ActiveSupport::TestCase
     @url = 'https://gharchive.open-digger.net/2026-12-30-6.json.gz'
     @enabled = SidekiqUniqueJobs.config.enabled
     SidekiqUniqueJobs.config.enabled = false
-    [PingWorker, SyncRepositoryWorker, UpdateRepositoryWorker, DownloadTagsWorker].each(&:clear)
+    [PingWorker, SyncRepositoryWorker, UpdateRepositoryWorker, SyncOwnerWorker, DownloadTagsWorker].each(&:clear)
   end
 
   teardown do
-    [PingWorker, SyncRepositoryWorker, UpdateRepositoryWorker, DownloadTagsWorker].each(&:clear)
+    [PingWorker, SyncRepositoryWorker, UpdateRepositoryWorker, SyncOwnerWorker, DownloadTagsWorker].each(&:clear)
     SidekiqUniqueJobs.config.enabled = @enabled
   end
 
@@ -79,6 +79,7 @@ class OpenDiggerImporterTest < ActiveSupport::TestCase
     PingWorker.drain
     SyncRepositoryWorker.drain
 
+    assert_empty SyncOwnerWorker.jobs
     assert_equal [[known.id, false]], UpdateRepositoryWorker.jobs.pluck('args')
     assert_nil @host.find_repository('owner/fork')
     assert @host.find_repository('owner/source')
@@ -101,6 +102,79 @@ class OpenDiggerImporterTest < ActiveSupport::TestCase
     PingWorker.drain
     SyncRepositoryWorker.drain
     assert_equal 'owner/renamed', known.reload.full_name
+  end
+
+  test 'a new owner is fetched after commit without crawling their repositories' do
+    stub_request(:get, @url).to_return(body: archive([event('PublicEvent', 'alice/source')]))
+    REDIS.stubs(:exists?).with(@key).returns(false)
+    REDIS.stubs(:set).with(@key, '1', ex: 7.days.to_i)
+    Hosts::Github.any_instance.stubs(:fetch_repository).with('alice/source')
+      .returns(owner: 'Alice', uuid: '123', full_name: 'Alice/source', created_at: 1.day.ago, updated_at: 1.hour.ago)
+    Hosts::Github.any_instance.expects(:load_owner_repos_names).never
+
+    @importer.import
+    PingWorker.drain
+    Repository.transaction do
+      SyncRepositoryWorker.drain
+      assert_empty SyncOwnerWorker.jobs
+    end
+
+    assert @host.find_repository('alice/source')
+    assert_empty @host.owners
+    assert_equal 1, SyncOwnerWorker.jobs.size
+    Hosts::Github.any_instance.expects(:fetch_owner).with('alice').returns(login: 'Alice', uuid: '456', kind: 'user')
+    SyncOwnerWorker.drain
+    assert_equal 'Alice', @host.owners.sole.login
+    assert_empty SyncRepositoryWorker.jobs
+  end
+
+  test 'retrying a committed discovery recovers a failed owner enqueue' do
+    Hosts::Github.any_instance.expects(:fetch_repository).once.returns(
+      owner: 'Alice', full_name: 'Alice/source', uuid: '123', created_at: 1.day.ago, updated_at: Time.current
+    )
+    worker = SyncRepositoryWorker.new
+    SyncOwnerWorker.expects(:perform_async).raises(IOError)
+    assert_raises(IOError) { worker.perform(@host.id, 'alice/source', 'opendigger') }
+    assert @host.find_repository('alice/source')
+    SyncOwnerWorker.unstub(:perform_async)
+
+    worker.perform(@host.id, 'alice/source', 'opendigger')
+    assert_equal [[@host.id, 'alice', 'opendigger']], SyncOwnerWorker.jobs.pluck('args')
+  end
+
+  test 'a concurrent owner insert satisfies the profile lookup without a crawl' do
+    Hosts::Github.any_instance.expects(:fetch_owner).returns(login: 'Alice', uuid: '456', kind: 'user')
+    Hosts::Github.any_instance.expects(:load_owner_repos_names).never
+    Owner.any_instance.expects(:save!).with do
+      Owner.insert_all!([{ host_id: @host.id, login: 'Alice', uuid: '456' }])
+      true
+    end.raises(ActiveRecord::RecordNotUnique)
+
+    owner = SyncOwnerWorker.new.perform(@host.id, 'alice', 'opendigger')
+    assert_equal @host.owners.sole, owner
+    assert_empty SyncOwnerWorker.jobs
+  end
+
+  test 'a conflicting owner identity still fails the profile lookup' do
+    Hosts::Github.any_instance.expects(:fetch_owner).returns(login: 'Alice', uuid: '456', kind: 'user')
+    Owner.any_instance.expects(:save!).with do
+      Owner.insert_all!([{ host_id: @host.id, login: 'Alice', uuid: '789' }])
+      true
+    end.raises(ActiveRecord::RecordNotUnique)
+
+    assert_raises(ActiveRecord::RecordNotUnique) { SyncOwnerWorker.new.perform(@host.id, 'alice', 'opendigger') }
+  end
+
+  test 'rolled back discoveries do not enqueue an owner' do
+    Hosts::Github.any_instance.stubs(:fetch_repository).returns(
+      owner: 'alice', full_name: 'alice/source', uuid: '123', created_at: 1.day.ago, updated_at: Time.current
+    )
+    Repository.transaction do
+      SyncRepositoryWorker.new.perform(@host.id, 'alice/source', 'opendigger')
+      assert @host.find_repository('alice/source')
+      raise ActiveRecord::Rollback
+    end
+    assert_empty SyncOwnerWorker.jobs
   end
 
   test 'leaves an incomplete archive retryable' do

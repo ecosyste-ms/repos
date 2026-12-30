@@ -132,7 +132,7 @@ class Host < ApplicationRecord
     SyncRepositoryWorker.perform_async(id, full_name)
   end
 
-  def sync_repository(full_name, uuid: nil, allow_new_forks: true)
+  def sync_repository(full_name, uuid: nil, source: nil)
     return if full_name.blank?
     full_name = full_name.strip
     # remove .git from the end of the full_name
@@ -146,7 +146,9 @@ class Host < ApplicationRecord
     repo = repositories.find_by('lower(full_name) = ?', full_name.downcase)
 
     if repo
-      repo.sync
+      result = repo.sync
+      enqueue_discovered_owner(repo) if source == 'opendigger'
+      result
     else
       repo_hash = host_instance.fetch_repository(uuid || full_name)
       return if repo_hash.blank?
@@ -161,7 +163,7 @@ class Host < ApplicationRecord
       ActiveRecord::Base.transaction do
         repo = repositories.find_by(uuid: repo_hash[:uuid]) if repo_hash[:uuid].present?
         if repo.nil?
-          next if !allow_new_forks && repo_hash[:fork]
+          next if source == 'opendigger' && repo_hash[:fork]
 
           repo = repositories.new(uuid: repo_hash[:id], full_name: repo_hash[:full_name])
         end
@@ -179,7 +181,11 @@ class Host < ApplicationRecord
         repo.save_previous_names([full_name]) if repo.persisted?
         repo.ping_packages_async if repo_changed && repo.persisted?
         repo.sync_extra_details_async if !repo.fork? && repo_changed && repo.persisted? && repo.files_changed?
-        repo.sync_owner
+        if source == 'opendigger'
+          enqueue_discovered_owner(repo)
+        else
+          repo.sync_owner
+        end
         repo
       end
     end
@@ -370,7 +376,13 @@ class Host < ApplicationRecord
     end
   end
 
-  def sync_owner(login)
+  def enqueue_discovered_owner(repo)
+    self.class.current_transaction.after_commit do
+      SyncOwnerWorker.perform_async(id, repo.owner.downcase, 'opendigger') if repo.persisted? && !repo.owner_record
+    end
+  end
+
+  def sync_owner(login, crawl: true)
     existing_owner = owners.find_by('lower(login) = ?', login)
 
     return existing_owner if existing_owner && existing_owner.last_synced_at && existing_owner.last_synced_at > 1.week.ago
@@ -406,9 +418,15 @@ class Host < ApplicationRecord
       owner.total_stars = owner.fetch_total_stars
     end
     owner.save!
-    owner.sync_repositories unless owner.hidden?
+    owner.sync_repositories if crawl && !owner.hidden?
     owner
   rescue ActiveRecord::RecordNotUnique
+    unless crawl
+      raise unless owner&.new_record? && owner.uuid.present?
+
+      return owners.where(uuid: owner.uuid).find_by('lower(login) = ?', owner.login.downcase) || raise
+    end
+
     sync_owner_async(login) if owner.try(:destroy)
   end
 
