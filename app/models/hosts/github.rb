@@ -375,7 +375,7 @@ module Hosts
     def fetch_tag_pages(repositories)
       fields = repositories.map { |repo| "r#{repo.id}: #{tag_field(repo)}" }
       tag_query("{ #{fields.join(" ")} }")
-    rescue Octokit::BadGateway, Faraday::TimeoutError
+    rescue Octokit::ServerError, Faraday::TimeoutError, Faraday::ConnectionFailed
       {}
     end
 

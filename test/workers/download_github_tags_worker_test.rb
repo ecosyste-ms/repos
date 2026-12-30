@@ -97,14 +97,58 @@ class DownloadGithubTagsWorkerTest < ActiveSupport::TestCase
     assert_equal [[bad.id, 'critical']], DownloadTagsWorker.jobs.pluck('args')
   end
 
-  test 'a gateway timeout falls back to individual checks without marking the batch fresh' do
-    ids = [project.id, project.id]
-    stub_request(:post, @endpoint).to_return(status: 502)
+  [502, 503, 504].each do |status|
+    test "HTTP #{status} falls back to individual checks without marking the batch fresh" do
+      ids = [project.id, project.id]
+      stub_request(:post, @endpoint).to_return(status: status)
 
-    DownloadGithubTagsWorker.new.perform(ids, 'interesting')
+      DownloadGithubTagsWorker.new.perform(ids, 'interesting')
 
-    assert_equal ids.sort, DownloadTagsWorker.jobs.pluck('args').map(&:first).sort
-    assert_equal [nil, nil], Repository.where(id: ids).pluck(:tags_last_synced_at)
+      assert_equal ids.sort, DownloadTagsWorker.jobs.pluck('args').map(&:first).sort
+      assert_equal [nil, nil], Repository.where(id: ids).pluck(:tags_last_synced_at)
+    end
+  end
+
+  test 'a rate limit on page two leaves the repository due for the retry' do
+    repo = project(tags_last_synced_at: 2.days.ago)
+    previous = repo.reload.tags_last_synced_at
+    Hosts::Github.any_instance.stubs(:fetch_random_token).returns(nil).then.raises(GithubRateLimitUnavailable.new(60)).then.returns(nil)
+    first = { data: { "r#{repo.id}" => page('v2', more: true) } }
+    last = { data: { repository: page('v1') } }
+    stub_request(:post, @endpoint).to_return(*[first, first, last].map { |body| { headers: @json, body: body.to_json } })
+    Hosts::Github.any_instance.stubs(:fetch_releases).returns([[], true])
+
+    worker = DownloadGithubTagsWorker.new
+    assert_raises(GithubRateLimitUnavailable) { worker.perform([repo.id], 'critical') }
+    assert_equal previous, repo.reload.tags_last_synced_at
+    worker.perform([repo.id], 'critical')
+    assert_equal %w[v1 v2], repo.tags.order(:name).pluck(:name)
+  end
+
+  test 'an individual retry after a failed release request still runs' do
+    repo = project
+    stub_request(:post, @endpoint).to_return(headers: @json, body: { data: { repository: page('v1') } }.to_json)
+    releases = stub_request(:get, "https://api.github.com/repos/#{repo.full_name}/releases")
+      .with(query: { per_page: '100' }).to_return(status: 503).then.to_return(headers: @json, body: '[]')
+
+    worker = DownloadTagsWorker.new
+    assert_raises(Octokit::ServiceUnavailable) { worker.perform(repo.id, 'interesting') }
+    assert_nil repo.reload.tags_last_synced_at
+    worker.perform(repo.id, 'interesting')
+    assert_requested releases, times: 2
+    assert repo.reload.tags_last_synced_at
+  end
+
+  test 'a failed request does not undo a concurrent tag check' do
+    repo = project
+    newer = Time.current.change(usec: 0) + 2.seconds
+    stub_request(:post, @endpoint).to_return do
+      repo.update_column(:tags_last_synced_at, newer)
+      { status: 503 }
+    end
+
+    assert_raises(Octokit::ServiceUnavailable) { DownloadTagsWorker.new.perform(repo.id, 'critical') }
+    assert_equal newer, repo.reload.tags_last_synced_at
   end
 
   def project(**attrs)
