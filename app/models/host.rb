@@ -229,8 +229,13 @@ class Host < ApplicationRecord
   def sync_owner_repositories_async(owner)
     return if owner.hidden?
     names = host_instance.load_owner_repos_names(owner) || []
-    names.each do |full_name|
-      sync_repository_async(full_name)
+    cutoff = Repository::SYNC_FRESHNESS.ago
+    names.compact.each_slice(1_000) do |batch|
+      fresh = repositories.where('lower(full_name) IN (?)', batch.map(&:downcase))
+                          .where('last_synced_at > ?', cutoff).pluck(:full_name).map(&:downcase).to_set
+      batch.each do |full_name|
+        sync_repository_async(full_name) unless fresh.include?(full_name.downcase)
+      end
     end
   rescue Faraday::TimeoutError, Faraday::ConnectionFailed, Net::OpenTimeout, Socket::ResolutionError => e
     update(status: 'timeout', status_checked_at: Time.current, last_error: e.message)
@@ -384,9 +389,8 @@ class Host < ApplicationRecord
   end
 
   def sync_owner(login, crawl: true)
-    existing_owner = owners.find_by('lower(login) = ?', login)
-
-    return existing_owner if existing_owner && existing_owner.last_synced_at && existing_owner.last_synced_at > 1.week.ago
+    existing_owner = owners.find_by('lower(login) = ?', login.downcase)
+    return existing_owner if existing_owner&.recently_synced?
 
     # Sync local information now as we can return early (no token, or no need to sync external data)
     if existing_owner
