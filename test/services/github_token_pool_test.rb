@@ -30,6 +30,22 @@ class GithubTokenPoolTest < ActiveSupport::TestCase
     assert_equal "e", @pool.fetch_from_set("tokens")
   end
 
+  test "a shrinking pool can still contain an available token outside the sample" do
+    @redis.expects(:srandmember).returns(%w[a b c d])
+    @redis.expects(:exists?).returns(false)
+    @redis.expects(:smembers).returns(%w[b c d e])
+    @redis.expects(:mget).twice.returns(["1"] * 4, ["1", "1", "1", nil])
+    assert_equal "e", @pool.fetch_from_set("tokens")
+  end
+
+  test "an empty reload returns no token without checking removed members" do
+    @redis.expects(:srandmember).returns(%w[a b c d])
+    @redis.expects(:exists?).returns(false)
+    @redis.expects(:mget).returns(["1"] * 4)
+    @redis.expects(:smembers).returns([])
+    assert_nil @pool.fetch_from_set("tokens")
+  end
+
   test "a global pause stops selection before trying other tokens" do
     @redis.expects(:srandmember).returns(%w[a b c d])
     @redis.expects(:exists?).with(GithubTokenPool::GLOBAL_PAUSE_KEY).returns(true)

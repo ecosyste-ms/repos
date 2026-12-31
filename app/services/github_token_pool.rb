@@ -46,7 +46,8 @@ class GithubTokenPool
     return available_tokens.sample if available_tokens.any?
     if block_given? && tokens.size == SAMPLE_SIZE
       all = yield
-      return select_available(all) if all.size > SAMPLE_SIZE
+      return if all.empty?
+      return select_available(all) unless all.equal?(tokens)
     end
 
     retry_after = keys.filter_map { |key| positive_ttl(key) }.min || DEFAULT_SECONDARY_PAUSE
