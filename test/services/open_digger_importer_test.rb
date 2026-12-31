@@ -46,6 +46,34 @@ class OpenDiggerImporterTest < ActiveSupport::TestCase
     assert_empty PingWorker.jobs
   end
 
+  test 'overlapping event imports and retries skip completed checks but a later event still runs' do
+    repos = Array.new(3) { |i| create(:repository, host: @host, full_name: "org/project#{i}") }
+    events = repos.map { |repo| event('ReleaseEvent', repo.full_name).deep_stringify_keys }
+    github = GithubEventImporter.new(@host, source: :gharchive)
+    github.process(events.first(2), enqueue: true)
+    stub_request(:get, @url).to_return(body: archive(events.last(2)))
+    @importer.process(enqueue: true)
+    Hosts::Github.any_instance.stubs(:fetch_random_token).returns(nil)
+    checks = []
+    stub_request(:post, 'https://api.github.com/graphql').to_return do |request|
+      ids = JSON.parse(request.body)['query'].scan(/r(\d+): repository/).flatten.map(&:to_i)
+      checks << ids.sort
+      page = { refs: { nodes: [], pageInfo: { hasNextPage: false } }, releases: { totalCount: 0 } }
+      data = ids.to_h { |id| ["r#{id}", page] }
+      { headers: { 'Content-Type' => 'application/json' }, body: { data: data }.to_json }
+    end
+
+    first_args = DownloadGithubTagsWorker.jobs.first.fetch('args')
+    DownloadGithubTagsWorker.drain
+    DownloadGithubTagsWorker.new.perform(*first_args)
+    travel 1.minute do
+      github.process([events.second], enqueue: true)
+      DownloadGithubTagsWorker.drain
+    end
+
+    assert_equal [repos.first(2).map(&:id), [repos.last.id], [repos.second.id]], checks
+  end
+
   test 'tag creation and release events share a check for a recently synced repository' do
     repo = create(:repository, host: @host, full_name: 'owner/repo', last_synced_at: Time.current)
     events = [event('CreateEvent', 'owner/repo', 'tag'), event('ReleaseEvent', 'owner/repo'),
@@ -54,7 +82,7 @@ class OpenDiggerImporterTest < ActiveSupport::TestCase
 
     stats = @importer.process(enqueue: true)
     assert_equal [2, 1, 1], stats.values_at(:repositories_processed, :repositories_with_releases, :tag_jobs)
-    assert_equal [['tags', [[repo.id]]]], DownloadGithubTagsWorker.jobs.pluck('queue', 'args')
+    assert_equal [['tags', [repo.id]]], DownloadGithubTagsWorker.jobs.map { |job| [job['queue'], job['args'].first] }
   end
 
   test 'previews and imports every eligible repository across batches' do
@@ -84,7 +112,7 @@ class OpenDiggerImporterTest < ActiveSupport::TestCase
     names = PingWorker.jobs.map { |job| job['args'][1] }
     assert_equal ['owner/reused', 'owner/new'], names.take(2)
     assert_equal 1_100, names.grep(%r{\Aowner/active}).uniq.size
-    assert_equal [['tags', [[recent.id]]]], DownloadGithubTagsWorker.jobs.pluck('queue', 'args')
+    assert_equal [['tags', [recent.id]]], DownloadGithubTagsWorker.jobs.map { |job| [job['queue'], job['args'].first] }
     assert_empty Import.all
   end
 
@@ -101,7 +129,7 @@ class OpenDiggerImporterTest < ActiveSupport::TestCase
     stats = @importer.import
     assert_equal [1, 1, 1, 1], stats.values_at(:recent, :stale, :removed, :unknown)
     assert_equal %w[owner/old owner/gone owner/new], PingWorker.jobs.map { |job| job['args'][1] }
-    assert_equal [[[old.id]]], DownloadGithubTagsWorker.jobs.pluck('args')
+    assert_equal [old.id], DownloadGithubTagsWorker.jobs.sole['args'].first
   end
 
   test 'refreshes known forks but only creates a new fork on an independent ping' do

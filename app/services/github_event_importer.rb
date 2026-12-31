@@ -54,10 +54,11 @@ class GithubEventImporter
               recent: 0, stale: 0, unknown: 0, removed: 0, ping_jobs: 0, tag_jobs: 0 }
     stats[:pings_enqueued] = stats[:tags_enqueued] = 0 if enqueue
     cutoff = Repository::SYNC_FRESHNESS.ago
+    requested_at = Time.current.iso8601(6)
+    tag_ids = []
     names.each_slice(BATCH_SIZE) do |batch|
       records = @host.repositories.where('lower(full_name) IN (?)', batch.map(&:first))
         .pluck(:full_name, :id, :last_synced_at, :status).index_by { |row| row.first.downcase }
-      tag_ids = []
       pings = []
       batch.each do |key, name|
         _, id, synced, status = records[key]
@@ -73,14 +74,12 @@ class GithubEventImporter
         end
         pings << (@source == :opendigger ? ['GitHub', name, false, 'opendigger'] : ['GitHub', name])
       end
-      tags = tag_ids.sort.each_slice(Hosts::Github::TAG_BATCH_SIZE).map { |ids| [ids] }
       stats[:ping_jobs] += pings.size
-      stats[:tag_jobs] += tags.size
-      next unless enqueue
-
-      stats[:tags_enqueued] += push('DownloadGithubTagsWorker', 'tags', tags)
-      stats[:pings_enqueued] += push('PingWorker', 'ping', pings)
+      stats[:pings_enqueued] += push('PingWorker', 'ping', pings) if enqueue
     end
+    tags = tag_ids.sort.each_slice(Hosts::Github::TAG_BATCH_SIZE).map { |ids| [ids, nil, requested_at] }
+    stats[:tag_jobs] = tags.size
+    stats[:tags_enqueued] = push('DownloadGithubTagsWorker', 'tags', tags) if enqueue
     stats
   end
 
