@@ -22,14 +22,14 @@ class DownloadGithubTagsWorkerTest < ActiveSupport::TestCase
     nested = project(full_name: 'org/nested')
     tag = create(:tag, repository: root)
     create(:tag, repository: nested)
-    names = %w[org/root/setup org/root org/nested/.github/actions/build org/missing/build]
+    names = %w[org/root/setup org/root org/nested/.github/actions/build/ org/missing/build org/checkout/]
     Repository.stubs(:github_actions_package_names).returns(names.to_set)
     CronLock.expects(:acquire).yields
 
     Rake::Task['repositories:fetch_dependencies_for_github_actions_tags'].execute
 
     assert_not_requested :post, @endpoint
-    assert_empty SyncRepositoryWorker.jobs
+    assert_equal [[@github.id, 'org/checkout']], SyncRepositoryWorker.jobs.pluck('args')
     assert_equal [tag.id], ParseTagDependenciesWorker.jobs.sole['args']
   ensure
     ENV['GITHUB_ACTIONS_INCLUDE_SUBDIRECTORIES'] = previous

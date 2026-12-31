@@ -131,7 +131,7 @@ When [`Host#sync_repository`](../app/models/host.rb#L82) runs:
 |---|---|
 | Daily midnight | [`hosts:check_github_tokens`](../lib/tasks/hosts.rake#L4) -- validates all stored GitHub API tokens |
 | Daily 2am | [`hosts:check_status`](../lib/tasks/hosts.rake#L19) -- checks HTTP status and response time for each host |
-| Daily 4am | [`repositories:fetch_dependencies_for_github_actions_tags`](../lib/tasks/repositories.rake#L67) -- special dependency parsing for GitHub Actions tags |
+| Daily 4am | [`repositories:fetch_dependencies_for_github_actions_tags`](../lib/tasks/repositories.rake#L85) refreshes tags and queues dependency parsing for repositories with a GitHub Action at the root. Set `GITHUB_ACTIONS_INCLUDE_SUBDIRECTORIES=true` to include repositories that publish Actions only in subdirectories. |
 | Daily 6am | `sitemap:refresh_with_lock` -- regenerates the sitemap |
 | Weekly (Sunday midnight) | [`repositories:clean_up_sidekiq_unique_jobs`](../lib/tasks/repositories.rake#L74) -- clears the unique jobs digest set |
 

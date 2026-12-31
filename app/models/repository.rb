@@ -765,7 +765,7 @@ class Repository < ApplicationRecord
 
     include_subdirectories = ENV['GITHUB_ACTIONS_INCLUDE_SUBDIRECTORIES'] == 'true'
     names = repo_names.lazy.filter_map do |name|
-      owner, repo, path = name.split('/', 3)
+      owner, repo, path = name.delete_suffix('/').split('/', 3)
       next if path && !include_subdirectories
 
       "#{owner}/#{repo}" if repo
