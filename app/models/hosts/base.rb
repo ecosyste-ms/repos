@@ -199,9 +199,12 @@ module Hosts
       repository.id_or_name
     end
 
+    def with_repository_update(repository)
+      yield fetch_repository(repository_id_or_name(repository))
+    end
+
     def update_from_host(repository, token = nil, retrying_clash = nil)
-      begin
-        r = self.fetch_repository(repository_id_or_name(repository))
+      with_repository_update(repository) do |r|
         return unless r.present?
         
         return if r[:created_at].blank? || r[:full_name].blank?
@@ -231,20 +234,19 @@ module Hosts
             repository.save!
             repository.ping_packages_async
           rescue ActiveRecord::RecordNotUnique
-            # duplicate repository
+            return
           end
           # repository.download_tags_async
         else
-          repository.update_column(:last_synced_at, Time.now)
+          repository.update_column(:last_synced_at, Time.now) or return
         end
-        
-      rescue *Array(self.class.api_missing_error_class)
-        repository.mark_removed
-        nil
-      rescue *self.class::IGNORABLE_EXCEPTIONS => e
-        p e
-        nil
       end
+    rescue *Array(self.class.api_missing_error_class)
+      repository.mark_removed
+      nil
+    rescue *self.class::IGNORABLE_EXCEPTIONS => e
+      p e
+      nil
     end
 
     def fetch_repository(id_or_name, token = nil)
