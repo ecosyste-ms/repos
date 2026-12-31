@@ -9,7 +9,8 @@ class GithubRepositoryEtagTest < ActiveSupport::TestCase
     @cache = ActiveSupport::Cache::MemoryStore.new
     Rails.stubs(:cache).returns(@cache)
     @tokens = ["first-secret"]
-    Hosts::Github.any_instance.stubs(:list_tokens).returns(@tokens)
+    REDIS.stubs(:srandmember).with("github_tokens", GithubTokenPool::SAMPLE_SIZE).returns(@tokens)
+    REDIS.stubs(:smembers).with("github_tokens").returns(@tokens)
     @repo = create(:github_repository, uuid: "123", private: false, etag: "public-field")
     @url = "https://api.github.com/repositories/123"
   end
@@ -74,6 +75,8 @@ class GithubRepositoryEtagTest < ActiveSupport::TestCase
     stub_request(:get, @url).to_return(response('"one"'))
     refresh
     @tokens << "second-secret"
+    REDIS.stubs(:exists?).with(GithubTokenPool.new.token_pause_key("first-secret")).returns(true)
+    REDIS.stubs(:exists?).with(GithubTokenPool::GLOBAL_PAUSE_KEY).returns(false)
     REDIS.stubs(:mget).returns(["1", nil])
     other = stub_request(:get, @url).with(headers: { "Authorization" => "token second-secret" })
                                     .to_return(response('"two"'))

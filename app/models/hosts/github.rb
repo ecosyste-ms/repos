@@ -36,7 +36,7 @@ module Hosts
     end
 
     def fetch_random_token
-      GithubTokenPool.new.fetch(list_tokens)
+      GithubTokenPool.new.fetch_from_set(token_set_key)
     end
 
     def add_tokens(tokens)
@@ -119,7 +119,7 @@ module Hosts
       return super unless repository.private == false && repository.status.nil? && /\A[1-9]\d*\z/.match?(repository.uuid)
 
       validator = GithubRepositoryEtag.new(repository)
-      token = validator.select_token(list_tokens)
+      token = validator.select_token(token_set_key)
       return super unless token
 
       client = api_client(token)
