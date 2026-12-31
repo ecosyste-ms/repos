@@ -229,14 +229,19 @@ class Host < ApplicationRecord
   def sync_owner_repositories_async(owner)
     return if owner.hidden?
     options = kind.casecmp?('github') ? { include_forks: false } : {}
-    names = host_instance.load_owner_repos_names(owner, **options) || []
+    listings = {}
+    names = host_instance.load_owner_repos_names(owner, **options) do |repo|
+      listings[repo[:full_name]] = repo.to_hash.with_indifferent_access
+    end || []
     cutoff = Repository::SYNC_FRESHNESS.ago
     names.compact.each_slice(1_000) do |batch|
       fresh = repositories.where('lower(full_name) IN (?)', batch.map(&:downcase))
                           .where('last_synced_at > ?', cutoff).pluck(:full_name).map(&:downcase).to_set
-      batch.each do |full_name|
-        sync_repository_async(full_name) unless fresh.include?(full_name.downcase)
+      due = batch.reject { |name| fresh.include?(name.downcase) }
+      if listings.any? && due.size > 1 && kind.casecmp?('github')
+        due -= host_instance.refresh_unchanged_listings(owner, listings.slice(*due), cutoff)
       end
+      due.each { |full_name| sync_repository_async(full_name) }
     end
   rescue Faraday::TimeoutError, Faraday::ConnectionFailed, Net::OpenTimeout, Socket::ResolutionError => e
     update(status: 'timeout', status_checked_at: Time.current, last_error: e.message)

@@ -1,7 +1,7 @@
 class GithubRepositoryEtag
   def initialize(repository)
     @repository = repository
-    @key = "github:repository:#{repository.id}:#{repository.uuid}"
+    @key = self.class.key(repository)
   end
 
   def select_token(tokens)
@@ -69,5 +69,23 @@ class GithubRepositoryEtag
 
   def count(result)
     Appsignal.increment_counter("github_repository_etag", 1, result: result)
+  end
+
+  def self.key(repo)
+    "github:repository:#{repo.id}:#{repo.uuid}"
+  end
+
+  def self.renew(repositories, synced_at)
+    return unless ENV["GITHUB_REPOSITORY_ETAGS_ENABLED"] == "true" && ENV["MEMCACHE_SERVERS"].present?
+
+    stamps = repositories.to_h { |repo| [key(repo), repo.last_synced_at.iso8601(6)] }
+    Repository.current_transaction.after_commit do
+      entries = Rails.cache.read_multi(*stamps.keys)
+      entries.select! { |key, entry| entry.is_a?(Hash) && entry[:synced_at] == stamps[key] }
+      entries.transform_values! { |entry| entry.merge(synced_at: synced_at.iso8601(6)) }
+      Rails.cache.write_multi(entries, expires_in: 14.days) if entries.any?
+    rescue StandardError
+      Appsignal.increment_counter("github_repository_etag", 1, result: "renew_error")
+    end
   end
 end
