@@ -20,14 +20,18 @@ class GithubTokenPool
     @now = now
   end
 
-  def fetch(tokens)
+  def fetch(tokens, preferred_key: nil)
     return if tokens.empty?
 
     raise GithubRateLimitUnavailable.new(global_retry_after) if @redis.exists?(GLOBAL_PAUSE_KEY)
 
     keys = tokens.map { |token| token_pause_key(token) }
-    available_tokens = tokens.zip(@redis.mget(*keys)).filter_map do |token, paused|
-      token unless paused
+    pauses = @redis.mget(*keys)
+    preferred = keys.index(preferred_key) if preferred_key
+    return tokens[preferred] if preferred && !pauses[preferred]
+
+    available_tokens = tokens.each_with_index.filter_map do |token, index|
+      token unless pauses[index]
     end
     return available_tokens.sample if available_tokens.any?
 

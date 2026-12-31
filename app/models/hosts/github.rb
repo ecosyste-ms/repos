@@ -1,6 +1,7 @@
 module Hosts
   class Github < Base
     TAG_BATCH_SIZE = 10
+    REPOSITORY_ACCEPT = "application/vnd.github.drax-preview+json,application/vnd.github.mercy-preview+json"
     IGNORABLE_EXCEPTIONS = [
       Octokit::Unauthorized,
       Octokit::InvalidRepository,
@@ -110,7 +111,30 @@ module Hosts
 
     def fetch_repository(id_or_name)
       id_or_name = id_or_name.to_i if /\A\d+\Z/.match?(id_or_name)
-      repo_response = api_client.repo(id_or_name, accept: "application/vnd.github.drax-preview+json,application/vnd.github.mercy-preview+json")
+      repository_attributes(api_client.repo(id_or_name, accept: REPOSITORY_ACCEPT))
+    end
+
+    def with_repository_update(repository)
+      return super unless ENV["GITHUB_REPOSITORY_ETAGS_ENABLED"] == "true" && ENV["MEMCACHE_SERVERS"].present?
+      return super unless repository.private == false && repository.status.nil? && /\A[1-9]\d*\z/.match?(repository.uuid)
+
+      validator = GithubRepositoryEtag.new(repository)
+      token = validator.select_token(list_tokens)
+      return super unless token
+
+      client = api_client(token)
+      response = client.repo(repository.uuid.to_i, accept: REPOSITORY_ACCEPT, headers: validator.headers)
+      if client.last_response.status == 304
+        validator.not_modified
+      else
+        validator.modified if client.last_response.status == 200
+        result = yield repository_attributes(response)
+        validator.store(client.last_response.headers["etag"]) if client.last_response.status == 200
+        result
+      end
+    end
+
+    def repository_attributes(repo_response)
       return nil if repo_response.nil?
       hash = repo_response.to_hash.with_indifferent_access
       return nil if hash[:private]
