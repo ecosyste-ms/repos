@@ -57,12 +57,12 @@ class GithubEventImporter
     names.each_slice(BATCH_SIZE) do |batch|
       records = @host.repositories.where('lower(full_name) IN (?)', batch.map(&:first))
         .pluck(:full_name, :id, :last_synced_at, :status).index_by { |row| row.first.downcase }
-      tags = []
+      tag_ids = []
       pings = []
       batch.each do |key, name|
         _, id, synced, status = records[key]
         if id && status != 'Removed'
-          tags << [id] if tag_checks.include?(key)
+          tag_ids << id if tag_checks.include?(key)
           if synced && synced > cutoff
             stats[:recent] += 1
             next
@@ -73,11 +73,12 @@ class GithubEventImporter
         end
         pings << (@source == :opendigger ? ['GitHub', name, false, 'opendigger'] : ['GitHub', name])
       end
+      tags = tag_ids.sort.each_slice(Hosts::Github::TAG_BATCH_SIZE).map { |ids| [ids] }
       stats[:ping_jobs] += pings.size
       stats[:tag_jobs] += tags.size
       next unless enqueue
 
-      stats[:tags_enqueued] += push('DownloadTagsWorker', 'tags', tags)
+      stats[:tags_enqueued] += push('DownloadGithubTagsWorker', 'tags', tags)
       stats[:pings_enqueued] += push('PingWorker', 'ping', pings)
     end
     stats
