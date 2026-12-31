@@ -763,8 +763,13 @@ class Repository < ApplicationRecord
 
     host = Host.find_by_name("GitHub")
 
-    # Actions in subdirectories share the repository's tags.
-    names = repo_names.lazy.map { |name| name.split('/', 3).first(2).join('/') }.uniq(&:downcase)
+    include_subdirectories = ENV['GITHUB_ACTIONS_INCLUDE_SUBDIRECTORIES'] == 'true'
+    names = repo_names.lazy.filter_map do |name|
+      owner, repo, path = name.split('/', 3)
+      next if path && !include_subdirectories
+
+      "#{owner}/#{repo}" if repo
+    end.uniq(&:downcase)
     repositories = names.filter_map do |name|
       repo = host.find_repository(name)
       host.sync_repository_async(name) unless repo
