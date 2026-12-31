@@ -45,13 +45,11 @@ class ParseDependenciesWorkerTest < ActiveSupport::TestCase
       end
     end
 
-    should 'eager load manifests but not dependencies' do
+    should 'skip manifest and dependency queries for a superseded poll' do
       host = create(:host)
       repository = create(:repository, host: host)
       manifest = create(:manifest, repository: repository)
       create(:dependency, repository: repository, manifest: manifest)
-
-      Repository.any_instance.stubs(:parse_dependencies)
 
       queries = []
       callback = lambda { |_name, _start, _finish, _id, payload|
@@ -59,13 +57,93 @@ class ParseDependenciesWorkerTest < ActiveSupport::TestCase
       }
 
       ActiveSupport::Notifications.subscribed(callback, "sql.active_record") do
-        ParseDependenciesWorker.new.perform(repository.id)
+        ParseDependenciesWorker.new.perform(repository.id, false, 'superseded')
       end
 
       manifest_queries = queries.select { |q| q.include?('manifests') }
       dependency_queries = queries.select { |q| q.include?('dependencies') }
-      assert manifest_queries.any?, "Should eager load manifests"
-      assert_empty dependency_queries, "Should not eager load dependencies"
+      assert_empty manifest_queries
+      assert_empty dependency_queries
+    end
+
+    should 'compare multiple files together and keep unchanged dependency rows' do
+      repo = create(:github_repository)
+      files = Array.new(12) do |i|
+        { path: "packages/#{i}/package.json", ecosystem: 'npm', kind: 'manifest',
+          dependencies: [{ name: "dep-#{i}", requirement: '1', type: 'runtime' }] }
+      end
+      parse = lambda do
+        stub_request(:post, %r{/api/v1/jobs}).to_return(body: {status: 'complete', results: {manifests: files}}.to_json)
+        ParseDependenciesWorker.new.perform(repo.id)
+      end
+      parse.call
+      scope = Dependency.where(repository_id: repo.id)
+      previous = scope.pluck(:package_name, :id).to_h
+      files.first[:dependencies].clear
+      files.last[:dependencies].first[:requirement] = '2'
+      queries = []
+      capture = ->(*args) { queries << args.last[:sql] }
+      ActiveSupport::Notifications.subscribed(capture, 'sql.active_record') { parse.call }
+      assert_equal 2, queries.grep(/SELECT .* FROM "dependencies"/).size
+      assert_operator queries.grep(/SELECT .* FROM "manifests"/).size, :<=, 3
+      assert_equal previous.except('dep-0', 'dep-11'), scope.where.not(package_name: 'dep-11').pluck(:package_name, :id).to_h
+      assert_equal '2', scope.find_by!(package_name: 'dep-11').requirements
+    end
+
+    should 'reuse matching SHAs and replace the old manifest when the SHA changes' do
+      repo = create(:github_repository)
+      file = { path: 'package.json', ecosystem: 'npm', kind: 'manifest', sha: 123,
+               dependencies: [{ name: 'left-pad', requirement: '1' }] }
+      parse = lambda do
+        stub_request(:post, %r{/api/v1/jobs}).to_return(body: {status: 'complete', results: {manifests: [file]}}.to_json)
+        ParseDependenciesWorker.new.perform(repo.id)
+        repo.reload
+      end
+      parse.call
+      old = repo.manifests.sole
+      old_dependency = old.dependencies.sole
+      stamp = repo.usage_updated_at
+      queries = []
+      capture = ->(*args) { queries << args.last[:sql] }
+      travel 1.minute do
+        ActiveSupport::Notifications.subscribed(capture, 'sql.active_record') { parse.call }
+        assert_empty queries.grep(/SELECT .* FROM "dependencies"/)
+        assert_equal old_dependency.id, repo.manifests.sole.dependencies.sole.id
+        assert_equal stamp, repo.usage_updated_at
+      end
+      travel 2.minutes do
+        file[:sha] = 'new-sha'
+        file[:dependencies].first[:requirement] = '2'
+        parse.call
+        assert_equal 'new-sha', repo.manifests.sole.sha
+        assert_equal '2', repo.manifests.sole.dependencies.sole.requirements
+        refute Manifest.exists?(old.id)
+        refute Dependency.exists?(old_dependency.id)
+        assert_operator repo.usage_updated_at, :>, stamp
+      end
+    end
+
+    should 'compare repeated files across batches against the preceding write' do
+      repo = create(:github_repository)
+      files = Array.new(10) do |i|
+        {path: "#{i}/package.json", ecosystem: 'npm', kind: 'manifest', dependencies: [{name: "dep-#{i}"}]}
+      end
+      files << files.first.merge(dependencies: [{name: 'replacement'}])
+      stub_request(:post, %r{/api/v1/jobs}).to_return(body: {status: 'complete', results: {manifests: files}}.to_json)
+      ParseDependenciesWorker.new.perform(repo.id)
+      assert_equal 10, repo.manifests.count
+      assert_equal ['replacement'], repo.manifests.find_by!(filepath: '0/package.json').dependencies.pluck(:package_name)
+      assert_equal 10, Dependency.where(repository_id: repo.id).count
+    end
+
+    should 'compare repeated entries for a file against the last write' do
+      repo = create(:github_repository)
+      file = { path: 'package.json', ecosystem: 'npm', kind: 'manifest', dependencies: [] }
+      files = [file.merge(dependencies: [{name: 'base62'}]), file]
+      stub_request(:post, %r{/api/v1/jobs}).to_return(body: {status: 'complete', results: {manifests: files}}.to_json)
+      ParseDependenciesWorker.new.perform(repo.id)
+      assert_equal 1, repo.manifests.count
+      assert_empty Dependency.where(repository_id: repo.id)
     end
   end
 end

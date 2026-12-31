@@ -9,14 +9,22 @@ class Manifest < ApplicationRecord
   scope :ecosystem, ->(ecosystem) { where('lower(manifests.ecosystem) = ?', ecosystem.try(:downcase)) }
   scope :kind, ->(kind) { where(kind: kind) }
 
-  def sync_dependencies(entries, source_repository_id)
+  def self.dependency_rows(ids)
+    rows = ids.index_with { Set.new }
+    Dependency.where(manifest_id: ids).pluck(:manifest_id, :package_name, :requirements, :kind, :direct).each do |id, *row|
+      rows.fetch(id) << row
+    end
+    rows
+  end
+
+  def sync_dependencies(entries, source_repository_id, existing: nil)
     direct = kind == 'manifest'
     rows = entries.compact.filter_map do |dep|
       name = Dependency.package_name_for_import(dep[:name])
       [name, dep[:requirement], dep[:type], direct] if name
     end.to_set
 
-    existing = dependencies.pluck(:package_name, :requirements, :kind, :direct)
+    existing ||= dependencies.pluck(:package_name, :requirements, :kind, :direct)
     return false if existing.to_set == rows
 
     now = Time.current

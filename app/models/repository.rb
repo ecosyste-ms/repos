@@ -428,7 +428,7 @@ class Repository < ApplicationRecord
         end
         changed = usage_updated_at.nil?
         parsed = manifests.select { |file| file[:success] != false && file[:dependencies].is_a?(Array) }
-        parsed.each { |file| changed = sync_manifest(file) || changed }
+        changed = sync_manifests(parsed) || changed
         changed = delete_old_manifests(manifests).to_i.positive? || changed
         now = Time.current
         attributes = {dependency_job_id: nil}
@@ -461,19 +461,43 @@ class Repository < ApplicationRecord
     RepositoryUsageWorker.perform_async(id)
   end
 
-  def sync_manifest(m)
-    args = {ecosystem: m[:platform] || m[:ecosystem], kind: m[:kind], filepath: m[:path], sha: m[:sha]}
-    manifest = manifests.find_by(args)
-    return false if manifest && args[:sha].present?
+  def manifest_key(file)
+    attributes = { ecosystem: file[:platform] || file[:ecosystem], kind: file[:kind], filepath: file[:path], sha: file[:sha] }
+    attributes.to_h { |field, value| [field, Manifest.type_for_attribute(field.to_s).cast(value)] }
+  end
 
-    created = manifest.nil?
-    manifest ||= manifests.create!(args)
-    return created if m[:dependencies].nil?
-    manifest.sync_dependencies(m[:dependencies], id) || created
+  def sync_manifests(files)
+    return false if files.empty?
+
+    known = manifests.reload.index_by { |m| m.slice(:ecosystem, :kind, :filepath, :sha).symbolize_keys }
+    changed = false
+    files.each_slice(10) do |batch|
+      pending = batch.filter_map do |file|
+        key = manifest_key(file)
+        manifest = known[key]
+        next if manifest && manifest.sha.present?
+
+        unless manifest
+          manifest = known[key] = manifests.create!(key)
+          changed = true
+        end
+        [manifest, file[:dependencies]]
+      end
+
+      next if pending.empty?
+
+      existing = Manifest.dependency_rows(pending.map { |m, _| m.id })
+      pending.each do |manifest, entries|
+        # A repeated file must see the preceding write in this batch.
+        rows = existing.delete(manifest.id)
+        changed = manifest.sync_dependencies(entries, id, existing: rows) || changed
+      end
+    end
+    changed
   end
 
   def delete_old_manifests(new_manifests)
-    new_keys = new_manifests.map { |m| [m[:platform] || m[:ecosystem], m[:path]] }
+    new_keys = new_manifests.to_set { |file| manifest_key(file).values_at(:ecosystem, :filepath) }
     keep_ids = manifests.latest.select { |m| new_keys.include?([m.ecosystem, m.filepath]) }.map(&:id)
     delete_ids = manifests.where.not(id: keep_ids).pluck(:id)
     return if delete_ids.empty?
