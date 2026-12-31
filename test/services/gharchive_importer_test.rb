@@ -5,11 +5,11 @@ class GharchiveImporterTest < ActiveSupport::TestCase
     @unique_jobs_enabled = SidekiqUniqueJobs.config.enabled
     SidekiqUniqueJobs.config.enabled = false
     @host = create(:github_host)
-    [DownloadTagsWorker, PingWorker].each(&:clear)
+    [DownloadGithubTagsWorker, DownloadTagsWorker, PingWorker].each(&:clear)
   end
 
   teardown do
-    [DownloadTagsWorker, PingWorker].each(&:clear)
+    [DownloadGithubTagsWorker, DownloadTagsWorker, PingWorker].each(&:clear)
     SidekiqUniqueJobs.config.enabled = @unique_jobs_enabled
   end
 
@@ -19,7 +19,7 @@ class GharchiveImporterTest < ActiveSupport::TestCase
     stub_archive([tag, tag, tag.merge(repo: { name: 'owner/branch' }, payload: { ref_type: 'branch' })])
 
     assert GharchiveImporter.new(@host).import_hour(Date.new(2026, 11, 1), 3)
-    assert_equal [['tags', [repo.id]]], DownloadTagsWorker.jobs.pluck('queue', 'args')
+    assert_equal [['tags', [repo.id]]], DownloadGithubTagsWorker.jobs.map { |job| [job['queue'], job['args'].first] }
     assert_empty PingWorker.jobs
     assert_equal 0, Import.sole.releases_synced_count
   end
@@ -30,7 +30,7 @@ class GharchiveImporterTest < ActiveSupport::TestCase
 
     assert GharchiveImporter.new(@host).import_hour(Date.new(2026, 11, 1), 3)
 
-    assert_equal [[repository.id]], DownloadTagsWorker.jobs.map { |job| job['args'] }
+    assert_equal [repository.id], DownloadGithubTagsWorker.jobs.sole['args'].first
     assert_equal [['GitHub', 'owner/repo']], PingWorker.jobs.map { |job| job['args'] }
   end
 
@@ -41,7 +41,7 @@ class GharchiveImporterTest < ActiveSupport::TestCase
 
     assert GharchiveImporter.new(@host).import_hour(Date.new(2026, 11, 1), 3)
 
-    assert_empty DownloadTagsWorker.jobs
+    assert_empty DownloadGithubTagsWorker.jobs
     assert_equal [['GitHub', 'owner/reused']], PingWorker.jobs.map { |job| job['args'] }
   end
 
@@ -58,7 +58,7 @@ class GharchiveImporterTest < ActiveSupport::TestCase
     ])
 
     assert GharchiveImporter.new(@host).import_hour(Date.new(2026, 11, 1), 3)
-    assert_equal [['tags', [recent.id]]], DownloadTagsWorker.jobs.pluck('queue', 'args')
+    assert_equal [['tags', [recent.id]]], DownloadGithubTagsWorker.jobs.map { |job| [job['queue'], job['args'].first] }
     assert_equal [['GitHub', 'Owner/Old'], ['GitHub', 'owner/gone']], PingWorker.jobs.pluck('args')
     assert_equal [3, 2], Import.sole.values_at(:repositories_synced_count, :releases_synced_count)
   end

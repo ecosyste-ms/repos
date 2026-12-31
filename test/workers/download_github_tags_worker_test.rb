@@ -280,6 +280,45 @@ class DownloadGithubTagsWorkerTest < ActiveSupport::TestCase
     assert_equal newer, repo.reload.tags_last_synced_at
   end
 
+  test 'a tag refresh between queued imports only satisfies the earlier event' do
+    enabled = SidekiqUniqueJobs.config.enabled
+    SidekiqUniqueJobs.config.enabled = true
+    repo = project(tags_last_synced_at: 1.minute.ago)
+    data = { "r#{repo.id}" => page('v2') }
+    query = stub_request(:post, @endpoint).to_return(headers: @json, body: { data: data }.to_json)
+    DownloadGithubTagsWorker.perform_async([repo.id], nil, 2.minutes.ago.iso8601(6))
+    DownloadGithubTagsWorker.perform_async([repo.id], nil, Time.current.iso8601(6))
+
+    DownloadGithubTagsWorker.drain
+
+    assert_requested query, times: 1
+    assert_equal ['v2'], repo.tags.pluck(:name)
+  ensure
+    SidekiqUniqueJobs.config.enabled = enabled
+  end
+
+  test 'a failed event query falls back to individual checks without an importance group' do
+    ids = [project.id, project.id]
+    stub_request(:post, @endpoint).to_return(status: 503)
+    DownloadGithubTagsWorker.new.perform(ids, nil, Time.current.iso8601(6))
+    assert_equal ids.sort, DownloadTagsWorker.jobs.map { |job| job['args'].sole }.sort
+  end
+
+  test 'a release failure queues only that repository and leaves the rest of the event batch running' do
+    repos = Array.new(3) { |i| project(full_name: "org/project#{i}", owner: 'org') }
+    data = repos.to_h { |repo| ["r#{repo.id}", page.merge(releases: { totalCount: 1 })] }
+    stub_request(:post, @endpoint).to_return(headers: @json, body: { data: data }.to_json)
+    repos.each_with_index do |repo, i|
+      stub_request(:get, "https://api.github.com/repos/#{repo.full_name}/releases")
+        .with(query: { per_page: '100' }).to_return(status: i == 1 ? 503 : 200, headers: @json, body: '[]')
+    end
+
+    DownloadGithubTagsWorker.new.perform(repos.map(&:id), nil, 1.minute.ago.iso8601(6))
+
+    assert_equal [true, false, true], repos.map { |repo| repo.reload.tags_last_synced_at.present? }
+    assert_equal [[repos.second.id]], DownloadTagsWorker.jobs.pluck('args')
+  end
+
   def project(**attrs)
     create(:repository, host: @github, private: false, last_synced_at: Time.current, **attrs)
   end

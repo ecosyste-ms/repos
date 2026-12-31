@@ -383,7 +383,7 @@ module Hosts
       tag_query("{ #{tag_field(repository, cursor)} }")
     end
 
-    def download_tag_batch(repositories)
+    def download_tag_batch(repositories, isolate_errors: false)
       return if repositories.empty?
 
       response = fetch_tag_pages(repositories)
@@ -394,7 +394,13 @@ module Hosts
         if error || !page&.dig(:refs, :nodes).is_a?(Array)
           yield repo, error&.dig(:type)
         else
-          repo.download_tags { { data: { repository: page } } }
+          begin
+            repo.download_tags { { data: { repository: page } } }
+          rescue Octokit::Error, Faraday::Error, GithubRateLimitUnavailable
+            raise unless isolate_errors
+
+            yield repo
+          end
         end
       end
     end
