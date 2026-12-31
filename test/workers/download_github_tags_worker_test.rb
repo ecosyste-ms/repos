@@ -280,13 +280,19 @@ class DownloadGithubTagsWorkerTest < ActiveSupport::TestCase
     assert_equal newer, repo.reload.tags_last_synced_at
   end
 
-  test 'identical pending event batches share a lock across import times' do
+  test 'a tag refresh between queued imports only satisfies the earlier event' do
     enabled = SidekiqUniqueJobs.config.enabled
     SidekiqUniqueJobs.config.enabled = true
-    ids = [project.id, project.id]
-    DownloadGithubTagsWorker.perform_async(ids, nil, 1.minute.ago.iso8601(6))
-    DownloadGithubTagsWorker.perform_async(ids, nil, Time.current.iso8601(6))
-    assert_equal 1, DownloadGithubTagsWorker.jobs.size
+    repo = project(tags_last_synced_at: 1.minute.ago)
+    data = { "r#{repo.id}" => page('v2') }
+    query = stub_request(:post, @endpoint).to_return(headers: @json, body: { data: data }.to_json)
+    DownloadGithubTagsWorker.perform_async([repo.id], nil, 2.minutes.ago.iso8601(6))
+    DownloadGithubTagsWorker.perform_async([repo.id], nil, Time.current.iso8601(6))
+
+    DownloadGithubTagsWorker.drain
+
+    assert_requested query, times: 1
+    assert_equal ['v2'], repo.tags.pluck(:name)
   ensure
     SidekiqUniqueJobs.config.enabled = enabled
   end

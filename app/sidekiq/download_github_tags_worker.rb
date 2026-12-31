@@ -3,10 +3,6 @@ class DownloadGithubTagsWorker
   include GithubRateLimitRetry
   sidekiq_options queue: 'tags', lock: :until_executed, lock_expiration: 1.day.to_i
 
-  def self.lock_args(args)
-    args.take(2)
-  end
-
   def perform(ids, group = nil, requested_at = nil)
     scope = group ? RepositoryImportance.due_for_tags(group) : Repository.joins(:host)
     if requested_at
