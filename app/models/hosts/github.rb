@@ -324,21 +324,23 @@ module Hosts
       [[], false]
     end
 
-    def load_owner_repos_names(owner, max_pages: 10)
+    def load_owner_repos_names(owner, max_pages: 10, include_forks: true)
       client = api_client(nil, auto_paginate: false)
-      repos = []
-      response = client.repos(owner.login, type: "all", per_page: 100)
-      repos.concat(response.map { |repo| repo[:full_name] })
+      names = []
+      page = client.repos(owner.login, type: "all", per_page: 100)
 
       last_resp = client.last_response
-      pages_fetched = 1
-      while pages_fetched < max_pages && last_resp.rels[:next]
+      max_pages.times do |index|
+        page.each do |repo|
+          names << repo[:full_name] if include_forks || !repo[:fork]
+        end
+        break if index + 1 == max_pages || !last_resp.rels[:next]
+
         last_resp = last_resp.rels[:next].get
-        repos.concat(last_resp.data.map { |repo| repo[:full_name] })
-        pages_fetched += 1
+        page = last_resp.data
       end
 
-      repos
+      names
     rescue *IGNORABLE_EXCEPTIONS, Octokit::NotFound
       []
     end

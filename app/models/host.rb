@@ -228,7 +228,8 @@ class Host < ApplicationRecord
 
   def sync_owner_repositories_async(owner)
     return if owner.hidden?
-    names = host_instance.load_owner_repos_names(owner) || []
+    options = kind.casecmp?('github') ? { include_forks: false } : {}
+    names = host_instance.load_owner_repos_names(owner, **options) || []
     cutoff = Repository::SYNC_FRESHNESS.ago
     names.compact.each_slice(1_000) do |batch|
       fresh = repositories.where('lower(full_name) IN (?)', batch.map(&:downcase))

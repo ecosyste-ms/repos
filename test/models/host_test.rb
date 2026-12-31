@@ -752,7 +752,7 @@ class HostTest < ActiveSupport::TestCase
 
     should 'sync repositories for visible owners in sync_owner_repositories_async' do
       @host.stubs(:host_instance).returns(mock('host_instance').tap do |m|
-        m.expects(:load_owner_repos_names).with(@visible_owner).returns(['owner/repo1', 'owner/repo2'])
+        m.expects(:load_owner_repos_names).with(@visible_owner, include_forks: false).returns(['owner/repo1', 'owner/repo2'])
       end)
       @host.expects(:sync_repository_async).with('owner/repo1').once
       @host.expects(:sync_repository_async).with('owner/repo2').once
@@ -909,7 +909,7 @@ class HostTest < ActiveSupport::TestCase
           name: 'Visible User',
           hidden: false
         })
-        m.expects(:load_owner_repos_names).with(visible_owner).returns(['visibleuser/repo1'])
+        m.expects(:load_owner_repos_names).with(visible_owner, include_forks: false).returns(['visibleuser/repo1'])
       end)
 
       @host.expects(:sync_repository_async).with('visibleuser/repo1').once
