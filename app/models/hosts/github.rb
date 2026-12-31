@@ -356,7 +356,10 @@ module Hosts
       last_resp = client.last_response
       max_pages.times do |index|
         page.each do |repo|
-          names << repo[:full_name] if include_forks || !repo[:fork]
+          next if !include_forks && repo[:fork]
+
+          yield repo if block_given?
+          names << repo[:full_name]
         end
         break if index + 1 == max_pages || !last_resp.rels[:next]
 
@@ -367,6 +370,81 @@ module Hosts
       names
     rescue *IGNORABLE_EXCEPTIONS, Octokit::NotFound
       []
+    end
+
+    LISTING_FIELDS = %i[id node_id created_at updated_at pushed_at description homepage size
+                        stargazers_count language has_issues forks_count mirror_url archived
+                        open_issues_count license topics default_branch is_template].freeze
+
+    def refresh_unchanged_listings(owner, listings, cutoff)
+      listings = listings.select do |name, item|
+        item[:private] == false && item[:fork] == false && item[:owner]&.dig(:login) == owner.login &&
+          name.split('/').first == owner.login && item[:node_id].present? && item[:created_at].present? &&
+          LISTING_FIELDS.all? { |field| item.key?(field) }
+      end
+      return [] if listings.size < 2
+
+      stale = @host.repositories.where(status: nil, private: false, fork: false)
+        .where('last_synced_at <= ?', cutoff).where.not(tags_count: nil)
+      candidates = stale.where(uuid: listings.values.map { |item| item[:id].to_s }).select do |repo|
+        item = listings[repo.full_name]
+        next false unless item && item[:id].to_s == repo.uuid
+
+        repo.assign_host_attributes(repository_attributes(item))
+        !repo.changed?
+      end
+      return [] if candidates.size < 2
+
+      candidates.in_groups((candidates.size / 100.0).ceil, false).flat_map do |batch|
+
+        ids = batch.map { |repo| listings.fetch(repo.full_name)[:node_id] }
+        details = listing_details(ids)
+        unchanged = batch.select do |repo|
+          details[repo.full_name] == [repo.uuid, repo.subscribers_count, repo.template_full_name]
+        end
+        next [] if unchanged.empty?
+
+        synced_at = Time.current
+        identities = unchanged.map { |repo| [repo.id, repo.uuid, repo.full_name, repo.last_synced_at] }
+        updated = stale.where([:id, :uuid, :full_name, :last_synced_at] => identities).update_all(last_synced_at: synced_at)
+        if updated != unchanged.size
+          refreshed = @host.repositories.where(id: unchanged.map(&:id), last_synced_at: synced_at).pluck(:id)
+          unchanged.select! { |repo| refreshed.include?(repo.id) }
+        end
+        GithubRepositoryEtag.renew(unchanged, synced_at) if unchanged.any?
+        unchanged.map(&:full_name)
+      end
+    end
+
+    def listing_details(ids)
+      token = fetch_random_token
+      return {} unless token
+
+      query = <<~GRAPHQL
+        query($ids: [ID!]!) {
+          nodes(ids: $ids) {
+            ... on Repository {
+              databaseId nameWithOwner isPrivate isFork
+              templateRepository { nameWithOwner }
+              watchers { totalCount }
+            }
+          }
+        }
+      GRAPHQL
+      response = api_client(token).post("/graphql", { query: query, variables: { ids: ids } }.to_json).to_h
+      return {} if response[:errors].present?
+
+      Array(response.dig(:data, :nodes)).compact.each_with_object({}) do |node, counts|
+        next unless node[:isPrivate] == false && node[:isFork] == false && node.dig(:watchers, :totalCount).is_a?(Integer)
+
+        next unless node.key?(:templateRepository)
+        template = node.dig(:templateRepository, :nameWithOwner)
+        next if node[:templateRepository] && template.blank?
+
+        counts[node[:nameWithOwner]] = [node[:databaseId].to_s, node[:watchers][:totalCount], template]
+      end
+    rescue Octokit::Error, Faraday::Error, GithubRateLimitUnavailable
+      {}
     end
 
     def fetch_tags(repository, max_pages: 10)
