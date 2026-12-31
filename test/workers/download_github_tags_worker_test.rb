@@ -16,12 +16,33 @@ class DownloadGithubTagsWorkerTest < ActiveSupport::TestCase
     [DownloadGithubTagsWorker, DownloadTagsWorker, ParseTagDependenciesWorker, SyncRepositoryWorker].each(&:clear)
   end
 
+  test 'the Actions task skips subdirectory-only repositories by default' do
+    previous = ENV.delete('GITHUB_ACTIONS_INCLUDE_SUBDIRECTORIES')
+    root = project(full_name: 'org/root', tags_last_synced_at: 1.hour.ago)
+    nested = project(full_name: 'org/nested')
+    tag = create(:tag, repository: root)
+    create(:tag, repository: nested)
+    names = %w[org/root/setup org/root org/nested/.github/actions/build/ org/missing/build org/checkout/]
+    Repository.stubs(:github_actions_package_names).returns(names.to_set)
+    CronLock.expects(:acquire).yields
+
+    Rake::Task['repositories:fetch_dependencies_for_github_actions_tags'].execute
+
+    assert_not_requested :post, @endpoint
+    assert_equal [[@github.id, 'org/checkout']], SyncRepositoryWorker.jobs.pluck('args')
+    assert_equal [tag.id], ParseTagDependenciesWorker.jobs.sole['args']
+  ensure
+    ENV['GITHUB_ACTIONS_INCLUDE_SUBDIRECTORIES'] = previous
+  end
+
   test 'the Actions task checks each repository once and parses outstanding tags even after a recent check' do
+    previous = ENV['GITHUB_ACTIONS_INCLUDE_SUBDIRECTORIES']
+    ENV['GITHUB_ACTIONS_INCLUDE_SUBDIRECTORIES'] = 'true'
     fresh = project(full_name: 'org/fresh', tags_last_synced_at: 1.hour.ago)
     pending = create(:tag, repository: fresh)
     create(:tag, repository: fresh, dependencies_parsed_at: Time.current)
     due = Array.new(11) { |i| project(full_name: "org/repo#{i}", owner: 'org', tags_last_synced_at: 1.day.ago) }
-    names = due.map(&:full_name) + ['ORG/repo0/setup', 'org/fresh', 'org/missing/build']
+    names = due.map(&:full_name) + ['ORG/repo0/setup', 'org/fresh/setup', 'org/missing/build']
     Repository.stubs(:github_actions_package_names).returns(names.to_set)
     CronLock.expects(:acquire).yields
     queries = []
@@ -41,6 +62,8 @@ class DownloadGithubTagsWorkerTest < ActiveSupport::TestCase
     imported = Tag.where(repository: due).pluck(:id)
     assert_equal 11, imported.size
     assert_equal (imported + [pending.id]).sort, ParseTagDependenciesWorker.jobs.pluck('args').flatten.sort
+  ensure
+    ENV['GITHUB_ACTIONS_INCLUDE_SUBDIRECTORIES'] = previous
   end
 
   test 'the Actions task retries a failed alias individually before scheduling parses' do
