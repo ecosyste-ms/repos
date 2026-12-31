@@ -10,6 +10,7 @@ class GithubRateLimitUnavailable < StandardError
 end
 
 class GithubTokenPool
+  SAMPLE_SIZE = 4
   DEFAULT_BUFFER = 100
   DEFAULT_SECONDARY_PAUSE = 60
   GLOBAL_PAUSE_KEY = "github_rate_limit:secondary"
@@ -20,20 +21,34 @@ class GithubTokenPool
     @now = now
   end
 
-  def fetch(tokens, preferred_key: nil)
-    return if tokens.empty?
+  def fetch_from_set(key, preferred_key: nil)
+    tokens = @redis.smembers(key) if preferred_key
+    sample = tokens || @redis.srandmember(key, SAMPLE_SIZE)
+    return if sample.empty?
 
     raise GithubRateLimitUnavailable.new(global_retry_after) if @redis.exists?(GLOBAL_PAUSE_KEY)
 
+    if preferred_key
+      preferred = tokens.find { |token| token_pause_key(token) == preferred_key }
+      return preferred if preferred && !@redis.exists?(preferred_key)
+      sample = tokens.sample(SAMPLE_SIZE) if tokens.size > SAMPLE_SIZE
+    end
+
+    select_available(sample) { tokens || @redis.smembers(key) }
+  end
+
+  def select_available(tokens)
     keys = tokens.map { |token| token_pause_key(token) }
     pauses = @redis.mget(*keys)
-    preferred = keys.index(preferred_key) if preferred_key
-    return tokens[preferred] if preferred && !pauses[preferred]
-
     available_tokens = tokens.each_with_index.filter_map do |token, index|
       token unless pauses[index]
     end
     return available_tokens.sample if available_tokens.any?
+    if block_given? && tokens.size == SAMPLE_SIZE
+      all = yield
+      return if all.empty?
+      return select_available(all) unless all.equal?(tokens)
+    end
 
     retry_after = keys.filter_map { |key| positive_ttl(key) }.min || DEFAULT_SECONDARY_PAUSE
     raise GithubRateLimitUnavailable.new(retry_after)

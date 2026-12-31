@@ -4,10 +4,10 @@ class GithubRepositoryEtag
     @key = self.class.key(repository)
   end
 
-  def select_token(tokens)
+  def select_token(token_set_key)
     entry = read
     pool = GithubTokenPool.new
-    token = pool.fetch(tokens, preferred_key: entry&.dig(:token_key))
+    token = pool.fetch_from_set(token_set_key, preferred_key: entry&.dig(:token_key))
     return unless token
 
     @token_key = pool.token_pause_key(token)
