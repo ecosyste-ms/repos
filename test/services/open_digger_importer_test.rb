@@ -16,6 +16,22 @@ class OpenDiggerImporterTest < ActiveSupport::TestCase
     SidekiqUniqueJobs.config.enabled = @enabled
   end
 
+  test 'spreads tag batches without delaying pings or changing the event cutoff' do
+    repos = Array.new(21) { |i| create(:repository, host: @host, full_name: "org/repo#{i}", last_synced_at: nil) }
+    events = repos.map { |repo| event('ReleaseEvent', repo.full_name) }
+    stub_request(:get, @url).to_return(body: archive(events))
+
+    freeze_time do
+      stats = @importer.process(enqueue: true)
+      assert_equal [3, 21], stats.values_at(:tags_enqueued, :pings_enqueued)
+      assert PingWorker.jobs.none? { |job| job['at'] }
+      jobs = DownloadGithubTagsWorker.jobs
+      assert_equal [0, 3, 6], jobs.map { |job| job.fetch('at') - Time.now.to_f }
+      assert_equal [Time.current.iso8601(6)], jobs.map { |job| job['args'].last }.uniq
+      assert_equal repos.map(&:id), jobs.flat_map { |job| job['args'].first }
+    end
+  end
+
   test 'event batches import fresh repositories and retry only the failed alias' do
     repos = Array.new(11) do |i|
       create(:repository, host: @host, owner: 'org', full_name: "org/repo#{i}",

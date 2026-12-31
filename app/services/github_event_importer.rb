@@ -79,13 +79,21 @@ class GithubEventImporter
     end
     tags = tag_ids.sort.each_slice(Hosts::Github::TAG_BATCH_SIZE).map { |ids| [ids, nil, requested_at] }
     stats[:tag_jobs] = tags.size
-    stats[:tags_enqueued] = push('DownloadGithubTagsWorker', 'tags', tags) if enqueue
+    stats[:tags_enqueued] = push('DownloadGithubTagsWorker', 'tags', tags, at: tag_schedule(tags.size)) if enqueue
     stats
   end
 
-  def push(worker, queue, args)
+  def tag_schedule(count)
+    return if count < 2
+
+    start = Time.now.to_f
+    interval = [3.seconds.to_f, 1.hour.to_f / count].min
+    Array.new(count) { |i| start + i * interval }
+  end
+
+  def push(worker, queue, args, at: nil)
     return 0 if args.empty?
 
-    Sidekiq::Client.push_bulk('class' => worker, 'queue' => queue, 'args' => args).compact.size
+    Sidekiq::Client.push_bulk('class' => worker, 'queue' => queue, 'args' => args, 'at' => at).compact.size
   end
 end
