@@ -32,6 +32,24 @@ class PingOwnerWorkerTest < ActiveSupport::TestCase
     SyncOwnerWorker.drain
   end
 
+  test 'GitHub owner crawls skip known and unknown forks across pages' do
+    create(:owner, host: @host, login: 'Alice', last_synced_at: 8.days.ago)
+    create(:repository, host: @host, full_name: 'alice/known', fork: true, last_synced_at: 8.days.ago)
+    Hosts::Github.any_instance.stubs(:fetch_owner).returns(login: 'Alice', uuid: '123')
+    Hosts::Github.any_instance.stubs(:fetch_random_token).returns(nil)
+    url = 'https://api.github.com/users/Alice/repos'
+    headers = { 'Content-Type' => 'application/json' }
+    stub_request(:get, url).with(query: { type: 'all', per_page: '100' }).to_return(
+      headers: headers.merge('Link' => %(<#{url}?page=2>; rel="next")),
+      body: [{ full_name: 'Alice/Known', fork: true }, { full_name: 'Alice/New', fork: false }].to_json)
+    stub_request(:get, "#{url}?page=2").to_return(headers: headers,
+      body: [{ full_name: 'Alice/Fork', fork: true }, { full_name: 'Alice/Other', fork: false }].to_json)
+
+    SyncOwnerWorker.new.perform(@host.id, 'Alice')
+
+    assert_equal %w[Alice/New Alice/Other].map { |name| [@host.id, name] }, SyncRepositoryWorker.jobs.pluck('args')
+  end
+
   test 'owner crawls queue only stale, never synced and missing repositories on this host' do
     create(:owner, host: @host, login: 'Alice', last_synced_at: 8.days.ago)
     create(:repository, host: @host, full_name: 'alice/fresh', last_synced_at: 6.days.ago)
