@@ -105,7 +105,7 @@ class ReleaseDownloadComparison
     yield current, releases if current
   end
 
-  # Keeps the latest count for each asset ID without holding every release body or asset in memory.
+  # Keeps the latest count for each asset ID.
   class ReleaseTotals
     attr_reader :assets, :missing_counts, :first_published
 
