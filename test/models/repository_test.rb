@@ -1210,7 +1210,7 @@ class RepositoryTest < ActiveSupport::TestCase
       @visible_repo.update(files_changed: true, pushed_at: 1.day.ago)
       @visible_repo.expects(:parse_dependencies).at_least_once
       @visible_repo.expects(:update_metadata_files).once
-      @visible_repo.expects(:download_tags).once
+      GithubTagChecks.expects(:enqueue).with(@visible_repo.id)
       @visible_repo.sync_extra_details
     end
   end

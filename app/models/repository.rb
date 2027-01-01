@@ -539,7 +539,11 @@ class Repository < ApplicationRecord
       parsed_since_push = pushed_at && dependencies_parsed_at && dependencies_parsed_at > pushed_at
       parse_dependencies_for_sync unless parsed_since_push
       update_metadata_files
-      download_tags if force || !host.kind.casecmp?('github') || tags_last_synced_at.nil? || tags_last_synced_at <= 1.month.ago
+      if force || !host.kind.casecmp?('github')
+        download_tags
+      elsif tags_last_synced_at.nil? || tags_last_synced_at <= GithubTagChecks::INTERVAL.ago
+        GithubTagChecks.enqueue(id)
+      end
       parse_dependencies_for_sync if parsed_since_push && dependency_job_id.present?
       sync_scorecard_async
       # sync_commit_stats
