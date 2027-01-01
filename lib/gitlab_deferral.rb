@@ -12,9 +12,15 @@ class GitlabDeferral
       Time.now.to_f + error.retry_after + rand(GitlabRateLimit::JITTER)
     end
     rescheduled['at'] = at
-    raise unless Sidekiq::Client.push(rescheduled)
+    moved = rescheduled['queue'] != job['queue']
+    unless Sidekiq::Client.push(rescheduled)
+      raise unless moved
+
+      digest = SidekiqUniqueJobs::LockDigest.call(rescheduled)
+      raise if SidekiqUniqueJobs::Lock.new(digest).locked_jids.empty?
+    end
 
     # UntilExecuted keeps the original queue's lock on exceptions.
-    SidekiqUniqueJobs::Unlockable.unlock(job) if rescheduled['queue'] != job['queue']
+    SidekiqUniqueJobs::Unlockable.unlock(job) if moved
   end
 end

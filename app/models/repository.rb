@@ -145,7 +145,6 @@ class Repository < ApplicationRecord
     gitlab_id = Host.find_by_name('gitlab.com')&.id
     gitlab, other = rows.partition { |_, host_id| gitlab_id && host_id == gitlab_id }
     REDIS.zadd(GITLAB_PENDING_KEY, gitlab.map { |id, _| [id, id] }) if gitlab.any?
-    enqueue_pending_gitlab_syncs
 
     if rows.empty?
       REDIS.del(INACTIVE_SYNC_CURSOR_KEY, INACTIVE_SYNC_END_ID_KEY)

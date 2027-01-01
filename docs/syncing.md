@@ -4,7 +4,7 @@ repos.ecosyste.ms tracks repositories across GitHub, GitLab, Gitea, Bitbucket, a
 
 This is all best effort. repos.ecosyste.ms is a free, open source service and there are no guarantees about how fresh any given repository's data will be. The system prioritises recently active repositories and eventually catches up on the rest, but delays happen.
 
-All scheduling is defined in [`app.json`](../app.json) as Heroku-style cron entries. All cron tasks use [`CronLock`](../lib/cron_lock.rb) (a Redis NX SET with TTL) to prevent overlapping executions. Sidekiq processes background jobs across several queues (critical, default, ping, extra, dependencies, tags).
+[`app.json`](../app.json) lists the cron schedules. Cron tasks use [`CronLock`](../lib/cron_lock.rb) to prevent overlapping runs. Sidekiq workers share the `critical`, `ping`, `default`, `dependencies`, `extra`, `tags` and `gitlab` queues.
 
 ## Discovering new repositories
 
@@ -85,7 +85,9 @@ Dependency parsing has its own cron entry: [`repositories:parse_missing_dependen
 
 ## Catch-up sweeps
 
-Every 10 minutes, [`repositories:sync_inactive`](../lib/tasks/repositories.rake#L4) reads the next 3000 repository IDs from a primary-key cursor stored in Redis, skipping the run if the default queue already has 10,000+ jobs. The sweep captures the highest repository ID at the start of each pass so newly inserted rows do not keep moving its endpoint.
+Every 10 minutes, [`repositories:sync_inactive`](../lib/tasks/repositories.rake#L18) reads the next 3,000 repository IDs if `default` has fewer than 10,000 jobs. The sweep stores its position in Redis and stops at the highest ID recorded when the pass began.
+
+The sweep sets GitLab.com IDs aside in Redis and sends the rest to `default`. Even when `default` is full, each run schedules up to 1,000 pending GitLab.com syncs on `gitlab` if that queue has fewer than 1,000 jobs and GitLab.com requests are unpaused.
 
 [`SyncInactiveRepositoryWorker`](../app/sidekiq/sync_inactive_repository_worker.rb) skips forks, archived repositories, and repositories synced within the last week. This keeps the database query bounded without maintaining an index on `last_synced_at`.
 

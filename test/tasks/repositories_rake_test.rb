@@ -59,16 +59,20 @@ class RepositoriesRakeTest < ActiveSupport::TestCase
 
   test 'sync_inactive queues a batch when the default queue has capacity' do
     CronLock.expects(:acquire).with('repositories:sync_inactive', ttl: 20.minutes).yields
-    Sidekiq::Queue.any_instance.stubs(:size).returns(0)
+    Sidekiq::Queue.stubs(:new).with('default').returns(stub(size: 0))
+    Sidekiq::Queue.stubs(:new).with('gitlab').returns(stub(size: 1000))
     Repository.expects(:enqueue_inactive_sync_batch).once
+    Repository.expects(:enqueue_pending_gitlab_syncs).never
 
     Rake::Task['repositories:sync_inactive'].execute
   end
 
-  test 'sync_inactive skips the batch when the default queue is full' do
+  test 'sync_inactive drains pending GitLab IDs even when default is full' do
     CronLock.expects(:acquire).with('repositories:sync_inactive', ttl: 20.minutes).yields
-    Sidekiq::Queue.any_instance.stubs(:size).returns(10_000)
+    Sidekiq::Queue.stubs(:new).with('default').returns(stub(size: 10_000))
+    Sidekiq::Queue.stubs(:new).with('gitlab').returns(stub(size: 0))
     Repository.expects(:enqueue_inactive_sync_batch).never
+    Repository.expects(:enqueue_pending_gitlab_syncs).once
 
     Rake::Task['repositories:sync_inactive'].execute
   end

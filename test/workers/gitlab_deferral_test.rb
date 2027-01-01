@@ -78,6 +78,31 @@ class GitlabDeferralTest < ActiveSupport::TestCase
     assert worker.set(queue: 'gitlab').perform_async(repo.id)
   end
 
+  test 'a duplicate GitLab sweep finishes the old job without releasing the destination lock' do
+    repo = create(:repository, host: create(:gitlab_host), last_synced_at: 2.weeks.ago)
+    worker = SyncInactiveRepositoryWorker
+    worker.perform_async(repo.id)
+    jid = worker.set(queue: 'gitlab').perform_async(repo.id)
+    Hosts::Gitlab.any_instance.expects(:update_from_host).raises(GitlabRateLimit::Deferred.new('gitlab.com', 60))
+
+    worker.perform_one
+
+    assert_equal jid, worker.jobs.sole['jid']
+    assert_not worker.set(queue: 'gitlab').perform_async(repo.id)
+    assert worker.perform_async(repo.id)
+  end
+
+  test 'a rejected move without a destination lock keeps the original job retryable' do
+    repo = create(:repository, host: create(:gitlab_host), last_synced_at: 2.weeks.ago)
+    worker = SyncInactiveRepositoryWorker
+    worker.perform_async(repo.id)
+    Hosts::Gitlab.any_instance.expects(:update_from_host).raises(GitlabRateLimit::Deferred.new('gitlab.com', 60))
+    Sidekiq::Client.expects(:push).returns(nil)
+
+    assert_raises(GitlabRateLimit::Deferred) { worker.perform_one }
+    assert_not worker.perform_async(repo.id)
+  end
+
   test 'deferred inactive syncs on other GitLab hosts keep their queue' do
     host = create(:gitlab_host, name: 'salsa.debian.org', url: 'https://salsa.debian.org')
     repo = create(:repository, host: host, last_synced_at: 2.weeks.ago)
