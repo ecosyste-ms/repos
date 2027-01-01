@@ -164,6 +164,9 @@ module Hosts
       middleware.delete(Faraday::Retry::Middleware)
       client = api_client(nil, middleware: middleware, connection_options: { request: { open_timeout: 2, timeout: 6 } })
       base = Octokit::Repository.path(repository.full_name)
+      details = JSON.parse(client.agent.call(:get, base).body)
+      return unless details.is_a?(Hash) && details["private"] == false && details["visibility"] == "public"
+
       branch = CGI.escapeURIComponent(repository.default_branch.presence || "master")
       commit = client.agent.call(:get, "#{base}/commits/heads/#{branch}", headers: { accept: "application/vnd.github.sha" }).body.strip
       return unless commit.match?(/\A[0-9a-f]{40}\z/)
@@ -180,7 +183,7 @@ module Hosts
         entry.slice("path", "size", "sha")
       end
       { commit: commit, complete: true, tree: files }
-    rescue Octokit::Error, Faraday::Error, JSON::ParserError
+    rescue GithubRateLimitUnavailable, Octokit::Error, Faraday::Error, JSON::ParserError
       nil
     end
 

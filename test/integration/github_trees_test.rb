@@ -51,7 +51,27 @@ class GithubTreesTest < ActionDispatch::IntegrationTest
     assert_requested request
   end
 
+  test "requires current public visibility before resolving the branch" do
+    stub_request(:get, "https://api.github.com/repos/#{@repo.full_name}").to_return(
+      { body: { private: true, visibility: "private" }.to_json },
+      { body: { private: false, visibility: "internal" }.to_json },
+      { body: "{}" }
+    )
+    3.times do
+      get internal_github_tree_path(@repo.id), headers: @headers
+      assert_response :unprocessable_entity
+    end
+  end
+
+  test "declines the tree request when the token pool is paused" do
+    Hosts::Github.any_instance.stubs(:fetch_random_token).raises(GithubRateLimitUnavailable.new(60))
+    get internal_github_tree_path(@repo.id), headers: @headers
+    assert_response :unprocessable_entity
+  end
+
   test "does not retry GitHub timeouts on the web thread" do
+    stub_request(:get, "https://api.github.com/repos/#{@repo.full_name}")
+      .to_return(body: { private: false, visibility: "public" }.to_json)
     request = stub_request(:get, "https://api.github.com/repos/#{@repo.full_name}/commits/heads/main").to_timeout
     get internal_github_tree_path(@repo.id), headers: @headers
     assert_response :unprocessable_entity
@@ -84,6 +104,7 @@ class GithubTreesTest < ActionDispatch::IntegrationTest
   test "pins the recursive tree to a commit and rejects truncated results" do
     @repo.update_column(:default_branch, "feature/x")
     base = "https://api.github.com/repos/#{@repo.full_name}"
+    stub_request(:get, base).to_return(body: { private: false, visibility: "public" }.to_json)
     commit = "a" * 40
     stub_request(:get, "#{base}/commits/heads/feature%2Fx").with(headers: { "Accept" => "application/vnd.github.sha" })
       .to_return(body: commit, headers: { "Content-Type" => "text/plain" })
