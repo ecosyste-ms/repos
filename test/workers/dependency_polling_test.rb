@@ -61,7 +61,7 @@ class DependencyPollingTest < ActiveSupport::TestCase
     poll = stub_request(:get, "#{PARSER_DOMAIN}/api/v1/jobs/first")
       .to_return(body: { status: 'complete', results: { manifests: [] } }.to_json)
     Repository.any_instance.stubs(:update_metadata_files)
-    Repository.any_instance.stubs(:download_tags)
+    GithubTagChecks.stubs(:enqueue)
 
     SyncExtraDetailsWorker.new.perform(record.id)
     assert_not_requested poll
@@ -80,7 +80,7 @@ class DependencyPollingTest < ActiveSupport::TestCase
                     dependencies_parsed_at: 2.days.ago, dependency_job_id: 'existing')
     poll = stub_pending_poll(record)
     Repository.any_instance.stubs(:update_metadata_files)
-    Repository.any_instance.stubs(:download_tags)
+    GithubTagChecks.stubs(:enqueue)
 
     SyncExtraDetailsWorker.new.perform(record.id)
 
@@ -88,12 +88,12 @@ class DependencyPollingTest < ActiveSupport::TestCase
     assert_equal [record.id, false, 'existing'], ParseDependenciesWorker.jobs.sole['args']
   end
 
-  test 'extra details still updates metadata and tags before checking an older pending job after a recent parse' do
+  test 'extra details updates metadata and queues tags before checking an older pending job after a recent parse' do
     record = create(:github_repository, fork: false, files_changed: true, pushed_at: 1.day.ago,
                     dependencies_parsed_at: 1.hour.ago, dependency_job_id: 'existing')
     stub_request(:get, "#{PARSER_DOMAIN}/api/v1/jobs/existing").to_raise(Faraday::SSLError)
     Repository.any_instance.expects(:update_metadata_files)
-    Repository.any_instance.expects(:download_tags)
+    GithubTagChecks.expects(:enqueue).with(record.id)
 
     assert_raises(Faraday::SSLError) { SyncExtraDetailsWorker.new.perform(record.id) }
   end
@@ -105,7 +105,7 @@ class DependencyPollingTest < ActiveSupport::TestCase
     submit = stub_request(:post, "#{PARSER_DOMAIN}/api/v1/jobs").with(query: { url: record.download_url })
       .to_return(body: { id: 'new', status: 'queued' }.to_json)
     Repository.any_instance.stubs(:update_metadata_files)
-    Repository.any_instance.stubs(:download_tags)
+    GithubTagChecks.stubs(:enqueue)
 
     SyncExtraDetailsWorker.new.perform(record.id)
 
@@ -121,7 +121,7 @@ class DependencyPollingTest < ActiveSupport::TestCase
     stub_request(:get, "#{PARSER_DOMAIN}/api/v1/jobs/first")
       .to_return(body: { status: 'complete', results: { manifests: [] } }.to_json)
     Repository.any_instance.stubs(:update_metadata_files)
-    Repository.any_instance.stubs(:download_tags)
+    GithubTagChecks.stubs(:enqueue)
 
     SyncExtraDetailsWorker.new.perform(record.id)
     record.reload.parse_dependencies
@@ -527,7 +527,7 @@ class DependencyPollingTest < ActiveSupport::TestCase
     record = create(:github_repository, fork: false, files_changed: true, pushed_at: 1.day.ago)
     stub_request(:post, "#{PARSER_DOMAIN}/api/v1/jobs").with(query: { url: record.download_url }).to_return(status: 503)
     record.expects(:update_metadata_files)
-    record.expects(:download_tags)
+    GithubTagChecks.expects(:enqueue).with(record.id)
     record.expects(:sync_scorecard_async)
     record.sync_extra_details
     assert_equal [record.id], ParseDependenciesWorker.jobs.sole['args']

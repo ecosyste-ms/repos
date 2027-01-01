@@ -89,6 +89,11 @@ namespace :repositories do
     end
   end
 
+  desc 'Batch routine GitHub tag checks'
+  task flush_tag_checks: :environment do
+    CronLock.acquire('repositories:flush_tag_checks', ttl: 5.minutes) { GithubTagChecks.flush }
+  end
+
   desc 'clean up sidekiq unique jobs'
   task clean_up_sidekiq_unique_jobs: :environment do
     CronLock.acquire("repositories:clean_up_sidekiq_unique_jobs", ttl: 6.days) do

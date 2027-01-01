@@ -1,20 +1,40 @@
 require 'test_helper'
+require 'rake'
 
 class SyncExtraDetailsWorkerTest < ActiveSupport::TestCase
   setup do
+    Rails.application.load_tasks unless Rake::Task.task_defined?('repositories:flush_tag_checks')
+    SidekiqUniqueJobs.config.stubs(:lock_prefix).returns("extra-tags:#{SecureRandom.uuid}")
+    Sidekiq::Testing.server_middleware { |chain| chain.add SidekiqUniqueJobs::Middleware::Server }
+    REDIS.del(GithubTagChecks::PENDING)
+    DownloadGithubTagsWorker.clear
+    DownloadTagsWorker.clear
     @repo = create(:github_repository, files_changed: true, pushed_at: 1.hour.ago, tags_last_synced_at: 2.days.ago)
     Hosts::Github.any_instance.stubs(:fetch_random_token).returns(nil)
     Hosts::Github.any_instance.stubs(:get_file_list).returns(['README.md'])
     stub_request(:post, "#{PARSER_DOMAIN}/api/v1/jobs").with(query: { url: @repo.download_url })
       .to_return(body: { status: 'complete', results: { manifests: [] } }.to_json)
-    page = { refs: { nodes: [], pageInfo: { hasNextPage: false } }, releases: { totalCount: 0 } }
+    @page = { refs: { nodes: [], pageInfo: { hasNextPage: false } }, releases: { totalCount: 0 } }
     @tags = stub_request(:post, 'https://api.github.com/graphql')
-      .to_return(headers: { 'Content-Type' => 'application/json' }, body: { data: { repository: page } }.to_json)
+      .to_return(headers: { 'Content-Type' => 'application/json' }, body: { data: { repository: @page, "r#{@repo.id}" => @page } }.to_json)
+  end
+
+  teardown do
+    Sidekiq::Testing.server_middleware { |chain| chain.remove SidekiqUniqueJobs::Middleware::Server }
+    REDIS.del(GithubTagChecks::PENDING)
+    DownloadGithubTagsWorker.clear
+    DownloadTagsWorker.clear
+  end
+
+  def flush_checks
+    Rake::Task['repositories:flush_tag_checks'].execute
+    DownloadGithubTagsWorker.drain
   end
 
   test 'a recent tag check leaves dependency and metadata imports intact' do
     @repo.update_column(:tags_last_synced_at, 1.month.ago + 1.minute)
     SyncExtraDetailsWorker.new.perform(@repo.id)
+    flush_checks
 
     assert_not_requested @tags
     assert @repo.reload.dependencies_parsed_at
@@ -25,12 +45,15 @@ class SyncExtraDetailsWorkerTest < ActiveSupport::TestCase
   test 'a first sync and a later push after a month both check tags' do
     @repo.update_column(:tags_last_synced_at, nil)
     SyncExtraDetailsWorker.new.perform(@repo.id)
+    assert_not_requested @tags
+    flush_checks
     assert_requested @tags, times: 1
 
     assert @repo.reload.tags_last_synced_at
 
     @repo.update_columns(files_changed: true, pushed_at: Time.current, tags_last_synced_at: 1.month.ago - 1.minute)
     SyncExtraDetailsWorker.new.perform(@repo.id)
+    flush_checks
     assert_requested @tags, times: 2
   end
 
@@ -39,27 +62,73 @@ class SyncExtraDetailsWorkerTest < ActiveSupport::TestCase
     stub_request(:post, 'https://api.github.com/graphql').to_return(headers: { 'Content-Type' => 'application/json' }, body: { errors: [{ message: 'Unavailable' }] }.to_json)
     Hosts::Github.any_instance.stubs(:fetch_releases).returns([[], true])
 
-    SyncExtraDetailsWorker.new.perform(@repo.id)
-    assert_nil @repo.reload.tags_last_synced_at
-    @repo.update_columns(files_changed: true, pushed_at: Time.current)
-    SyncExtraDetailsWorker.new.perform(@repo.id)
-    assert_requested @tags, times: 2
+    2.times do
+      @repo.update_columns(files_changed: true, pushed_at: Time.current)
+      SyncExtraDetailsWorker.new.perform(@repo.id)
+      flush_checks
+      assert_equal [@repo.id], DownloadTagsWorker.jobs.sole['args']
+      DownloadTagsWorker.drain
+      assert_nil @repo.reload.tags_last_synced_at
+    end
+    assert_requested @tags, times: 4
   end
 
   test 'an ignored release error leaves tags due for the next push' do
     @repo.update_column(:tags_last_synced_at, nil)
     stub_request(:post, 'https://api.github.com/graphql').to_return(
       headers: { 'Content-Type' => 'application/json' },
-      body: { data: { repository: { refs: { nodes: [], pageInfo: { hasNextPage: false } } } } }.to_json
+      body: { data: { "r#{@repo.id}" => @page.merge(releases: { totalCount: 1 }) } }.to_json
     )
     releases = stub_request(:get, "https://api.github.com/repos/#{@repo.full_name}/releases")
       .with(query: { per_page: '100' }).to_return(status: 502).then.to_return(headers: { 'Content-Type' => 'application/json' }, body: '[]')
 
     SyncExtraDetailsWorker.new.perform(@repo.id)
+    flush_checks
     assert_nil @repo.reload.tags_last_synced_at
     @repo.update_columns(files_changed: true, pushed_at: Time.current)
     SyncExtraDetailsWorker.new.perform(@repo.id)
+    flush_checks
     assert_requested releases, times: 2
+    assert @repo.reload.tags_last_synced_at
+  end
+
+  test 'a partial flush schedules one batch of ten and retains the rest' do
+    repos = create_list(:repository, 12, host: @repo.host, files_changed: true, pushed_at: 1.hour.ago,
+                        dependencies_parsed_at: Time.current)
+    repos.each { |repo| SyncExtraDetailsWorker.new.perform(repo.id) }
+    Sidekiq::Queue.any_instance.stubs(:size).returns(59, 0)
+
+    Rake::Task['repositories:flush_tag_checks'].execute
+    assert_equal 10, DownloadGithubTagsWorker.jobs.sole['args'].first.size
+    Rake::Task['repositories:flush_tag_checks'].execute
+    assert_equal repos.map(&:id).sort, DownloadGithubTagsWorker.jobs.flat_map { |job| job['args'].first }.sort
+    assert_not_requested @tags
+  end
+
+  test 'two pushes coalesce and a newer event sync satisfies the pending check' do
+    @repo.update_column(:tags_last_synced_at, nil)
+    2.times do
+      @repo.update_column(:files_changed, true)
+      SyncExtraDetailsWorker.new.perform(@repo.id)
+    end
+    Rake::Task['repositories:flush_tag_checks'].execute
+    assert_equal [@repo.id], DownloadGithubTagsWorker.jobs.sole['args'].first
+    @repo.update_column(:tags_last_synced_at, Time.current)
+    DownloadGithubTagsWorker.drain
+    assert_not_requested @tags
+  end
+
+  test 'busy tag queues and rejected enqueues leave pending IDs for the next flush' do
+    @repo.update_column(:tags_last_synced_at, nil)
+    SyncExtraDetailsWorker.new.perform(@repo.id)
+    Sidekiq::Queue.any_instance.stubs(:size).returns(100, 0, 0)
+    flush_checks
+    assert_not_requested @tags
+    DownloadGithubTagsWorker.stubs(:perform_async).returns(nil)
+    flush_checks
+    DownloadGithubTagsWorker.unstub(:perform_async)
+    flush_checks
+    assert_requested @tags, times: 1
     assert @repo.reload.tags_last_synced_at
   end
 

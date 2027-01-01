@@ -1,6 +1,10 @@
 {
   "cron": [
     {
+      "command": "bundle exec rake repositories:flush_tag_checks",
+      "schedule": "* * * * *"
+    },
+    {
       "command": "bundle exec rake packages:flush_pings",
       "schedule": "* * * * *"
     },
