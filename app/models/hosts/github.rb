@@ -498,13 +498,22 @@ module Hosts
         else
           begin
             repo.download_tags { { data: { repository: page } } }
-          rescue Octokit::Error, Faraday::Error, GithubRateLimitUnavailable
+          rescue Octokit::Error, Faraday::Error => e
             raise unless isolate_errors
+            raise if e.is_a?(Octokit::Error) && tag_rate_limited?(e)
 
             yield repo
           end
         end
       end
+    rescue Octokit::Error => e
+      raise unless tag_rate_limited?(e)
+
+      raise GithubRateLimitUnavailable.new(GithubTokenPool.new.retry_after(e.response_headers))
+    end
+
+    def tag_rate_limited?(error)
+      Octokit::RATE_LIMITED_ERRORS.include?(error.class) || error.response_status == 429
     end
 
     def fetch_tag_pages(repositories)
@@ -562,7 +571,11 @@ module Hosts
 
     def tag_query(query)
       response = api_client.agent.call(:post, "/graphql", { query: query }.to_json)
-      JSON.parse(response.body, symbolize_names: true)
+      result = JSON.parse(response.body, symbolize_names: true)
+      if result[:errors]&.any? { |error| error[:type] == 'RATE_LIMITED' }
+        raise GithubRateLimitUnavailable.new(GithubTokenPool.new.retry_after(response.headers))
+      end
+      result
     end
 
     def map_tags(nodes)

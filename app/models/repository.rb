@@ -800,10 +800,17 @@ class Repository < ApplicationRecord
     end
 
     cutoff = 12.hours.ago
+    throttled = false
     repositories.uniq(&:id).each_slice(Hosts::Github::TAG_BATCH_SIZE) do |batch|
-      due = batch.reject { |repo| repo.tags_last_synced_at && repo.tags_last_synced_at > cutoff }
-      host.host_instance.download_tag_batch(due) do |repo, error|
-        repo.download_tags unless %w[NOT_FOUND RATE_LIMITED].include?(error)
+      unless throttled
+        due = batch.reject { |repo| repo.tags_last_synced_at && repo.tags_last_synced_at > cutoff }
+        begin
+          host.host_instance.download_tag_batch(due) do |repo, error|
+            repo.download_tags unless error == 'NOT_FOUND'
+          end
+        rescue GithubRateLimitUnavailable
+          throttled = true
+        end
       end
       Tag.where(repository_id: batch.map(&:id), dependencies_parsed_at: nil).find_each(&:parse_dependencies_async)
     end
