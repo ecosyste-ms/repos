@@ -297,6 +297,51 @@ class DownloadGithubTagsWorkerTest < ActiveSupport::TestCase
     SidekiqUniqueJobs.config.enabled = enabled
   end
 
+  test 'a GraphQL rate limit retries the batch without individual jobs' do
+    repos = [project, project]
+    query = stub_request(:post, @endpoint).to_return(headers: @json, body: { errors: [{ type: 'RATE_LIMITED' }] }.to_json)
+
+    assert_raises(GithubRateLimitUnavailable) { DownloadGithubTagsWorker.new.perform(repos.map(&:id)) }
+
+    assert_requested query, times: 1
+    assert_empty DownloadTagsWorker.jobs
+    assert repos.none? { |repo| repo.reload.tags_last_synced_at }
+  end
+
+  test 'a secondary limit on the initial query defers the whole importance batch' do
+    repos = [project, project]
+    stub_request(:post, @endpoint).to_return(status: 403, headers: @json.merge('Retry-After' => '90'),
+      body: { message: 'You have exceeded a secondary rate limit.' }.to_json)
+
+    error = assert_raises(GithubRateLimitUnavailable) { DownloadGithubTagsWorker.new.perform(repos.map(&:id), 'critical') }
+    assert_equal 90, error.retry_after
+    assert_empty DownloadTagsWorker.jobs
+  end
+
+  test 'a throttled continuation leaves the event batch due and skips the release request' do
+    repo = project
+    data = { "r#{repo.id}" => page('v1', more: true) }
+    stub_request(:post, @endpoint).to_return(headers: @json, body: { data: data }.to_json)
+      .then.to_return(headers: @json, body: { errors: [{ type: 'RATE_LIMITED' }] }.to_json)
+
+    assert_raises(GithubRateLimitUnavailable) { DownloadGithubTagsWorker.new.perform([repo.id]) }
+    assert_nil repo.reload.tags_last_synced_at
+    assert_empty DownloadTagsWorker.jobs
+  end
+
+  test 'a throttled release request respects retry-after without splitting an event batch' do
+    repo = project
+    data = { "r#{repo.id}" => page.merge(releases: { totalCount: 1 }) }
+    stub_request(:post, @endpoint).to_return(headers: @json, body: { data: data }.to_json)
+    stub_request(:get, "https://api.github.com/repos/#{repo.full_name}/releases")
+      .with(query: { per_page: '100' }).to_return(status: 429, headers: { 'Retry-After' => '123' })
+
+    error = assert_raises(GithubRateLimitUnavailable) { DownloadGithubTagsWorker.new.perform([repo.id]) }
+    assert_equal 123, error.retry_after
+    assert_nil repo.reload.tags_last_synced_at
+    assert_empty DownloadTagsWorker.jobs
+  end
+
   test 'a failed event query falls back to individual checks without an importance group' do
     ids = [project.id, project.id]
     stub_request(:post, @endpoint).to_return(status: 503)

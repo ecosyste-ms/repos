@@ -460,6 +460,9 @@ module Hosts
         else
           fetch_tags_graphql(repository)
         end
+        if res&.dig(:errors)&.any? { |error| error[:type] == 'RATE_LIMITED' }
+          raise GithubRateLimitUnavailable.new(GithubTokenPool::DEFAULT_SECONDARY_PAUSE)
+        end
         no_releases = res&.dig(:data, :repository, :releases, :totalCount) == 0 unless cursor
         refs = res&.dig(:data, :repository, :refs)
         return [nil, false] if !refs && cursor.nil?
@@ -498,13 +501,22 @@ module Hosts
         else
           begin
             repo.download_tags { { data: { repository: page } } }
-          rescue Octokit::Error, Faraday::Error, GithubRateLimitUnavailable
+          rescue Octokit::Error, Faraday::Error => e
             raise unless isolate_errors
+            raise if e.is_a?(Octokit::Error) && tag_rate_limited?(e)
 
             yield repo
           end
         end
       end
+    rescue Octokit::Error => e
+      raise unless tag_rate_limited?(e)
+
+      raise GithubRateLimitUnavailable.new(GithubTokenPool.new.retry_after(e.response_headers))
+    end
+
+    def tag_rate_limited?(error)
+      Octokit::RATE_LIMITED_ERRORS.include?(error.class) || error.response_status == 429
     end
 
     def fetch_tag_pages(repositories)
