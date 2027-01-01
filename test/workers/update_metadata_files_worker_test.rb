@@ -26,6 +26,40 @@ class UpdateMetadataFilesWorkerTest < ActiveSupport::TestCase
     assert_equal 'README.md', repository.metadata['files']['readme']
     assert_nil repository.metadata['files']['license']
     assert_nil repository.metadata['files']['changelog']
+
+    repository.update!(metadata: { 'files' => repository.metadata['files'] })
+    PackagePings.expects(:enqueue).never
+    UpdateMetadataFilesWorker.new.perform(repository.id)
+    assert_equal false, repository.reload.metadata['has_gitattributes']
+  end
+
+  test 'missing files and new attributes require the tree but superseded jobs do not' do
+    repository = create(:github_repository, default_branch: 'main', pushed_at: 1.day.ago,
+                        metadata: { has_gitattributes: false, gitattributes_checked_at: Time.current.iso8601, files: { readme: 'README.md' } })
+    Hosts::Github.any_instance.stubs(:fetch_random_token).returns(nil)
+    request = stub_request(:get, "https://api.github.com/repos/#{repository.full_name}/git/trees/main?recursive=true")
+      .to_return(headers: { 'Content-Type' => 'application/json' },
+                 body: { truncated: false, tree: [{ type: 'blob', path: 'README.md' }] }.to_json)
+    worker = UpdateMetadataFilesWorker.new
+    push = repository.pushed_at.iso8601(6)
+    worker.perform(repository.id, ['LICENSE'], push)
+    worker.perform(repository.id, %w[README.md docs/.gitattributes], push)
+    worker.perform(repository.id, ['README.md'], 2.days.ago.iso8601(6))
+
+    assert_requested request, times: 2
+    assert_equal 'README.md', repository.reload.metadata.dig('files', 'readme')
+  end
+
+  test 'a truncated tree cannot confirm absence of attributes' do
+    repository = create(:github_repository, default_branch: 'main', metadata: { has_gitattributes: false })
+    Hosts::Github.any_instance.stubs(:fetch_random_token).returns(nil)
+    stub_request(:get, "https://api.github.com/repos/#{repository.full_name}/git/trees/main?recursive=true")
+      .to_return(headers: { 'Content-Type' => 'application/json' },
+                 body: { truncated: true, tree: [{ type: 'blob', path: 'README.md' }] }.to_json)
+
+    UpdateMetadataFilesWorker.new.perform(repository.id)
+
+    refute repository.reload.metadata.key?('has_gitattributes')
   end
 
   test 'a missing tree keeps existing metadata on a branch with a slash' do

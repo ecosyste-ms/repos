@@ -304,8 +304,8 @@ class Host < ApplicationRecord
     host_instance.get_file_contents(repository, path)
   end
 
-  def get_file_list(repository)
-    host_instance.get_file_list(repository)
+  def get_file_list(repository, &)
+    host_instance.get_file_list(repository, &)
   end
 
   def html_url(repository)

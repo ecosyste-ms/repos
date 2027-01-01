@@ -5,11 +5,13 @@ class DependencyPollingTest < ActiveSupport::TestCase
     SidekiqUniqueJobs.config.stubs(:lock_prefix).returns("polling:#{SecureRandom.uuid}")
     REDIS.del("repositories:pending_dependencies:cursor")
     ParseDependenciesWorker.clear
+    UpdateMetadataFilesWorker.clear
     ParseTagDependenciesWorker.clear
     Sidekiq::Testing.server_middleware { |chain| chain.add SidekiqUniqueJobs::Middleware::Server }
   end
 
   teardown do
+    UpdateMetadataFilesWorker.clear
     REDIS.del("repositories:pending_dependencies:cursor")
     Sidekiq::Testing.server_middleware { |chain| chain.remove SidekiqUniqueJobs::Middleware::Server }
   end
@@ -52,6 +54,114 @@ class DependencyPollingTest < ActiveSupport::TestCase
     assert_in_delta 30.seconds.from_now.to_f, ParseDependenciesWorker.jobs.sole.fetch('at'), 2
     ParseDependenciesWorker.perform_one
     assert_nil record.reload.dependency_job_id
+  end
+
+  test 'extra details uses the completed archive after a full tree without attributes' do
+    repo = create(:github_repository, files_changed: true, default_branch: 'main', pushed_at: 1.hour.ago,
+                  tags_last_synced_at: Time.current)
+    Hosts::Github.any_instance.stubs(:fetch_random_token).returns(nil)
+    tree = stub_request(:get, "https://api.github.com/repos/#{repo.full_name}/git/trees/main?recursive=true")
+      .to_return(headers: { 'Content-Type' => 'application/json' },
+                 body: { truncated: false, tree: [{ type: 'blob', path: 'README.md' }] }.to_json)
+    UpdateMetadataFilesWorker.new.perform(repo.id)
+    assert_equal false, repo.reload.metadata['has_gitattributes']
+
+    id = SecureRandom.uuid
+    stub_request(:post, "#{PARSER_DOMAIN}/api/v1/jobs").with(query: { url: repo.download_url })
+      .to_return(body: { id: id, status: 'queued' }.to_json)
+    stub_request(:get, "#{PARSER_DOMAIN}/api/v1/jobs/#{id}")
+      .to_return(body: { status: 'complete', url: repo.download_url, results: {
+        manifests: [], metadata_paths: %w[README.md .github/SECURITY.md]
+      } }.to_json)
+
+    SyncExtraDetailsWorker.new.perform(repo.id)
+    ParseDependenciesWorker.perform_one
+    UpdateMetadataFilesWorker.drain
+
+    assert_equal '.github/SECURITY.md', repo.reload.metadata.dig('files', 'security')
+    assert_requested tree, times: 1
+  end
+
+  def pending_metadata_repo
+    repo = create(:github_repository, files_changed: true, default_branch: 'main', pushed_at: 1.hour.ago,
+                  tags_last_synced_at: Time.current, last_synced_at: Time.current, private: false,
+                  metadata: { has_gitattributes: false, gitattributes_checked_at: Time.current.iso8601 })
+    stub_request(:post, "#{PARSER_DOMAIN}/api/v1/jobs").with(query: { url: repo.download_url })
+      .to_return(body: { id: 'original', status: 'queued' }.to_json)
+      .then.to_return(body: { id: 'replacement', status: 'queued' }.to_json)
+    stub_request(:get, "#{PARSER_DOMAIN}/api/v1/jobs/replacement")
+      .to_return(body: { status: 'complete', url: repo.download_url, results: {
+        manifests: [], metadata_paths: ['README.md']
+      } }.to_json)
+    SyncExtraDetailsWorker.new.perform(repo.id)
+    repo.reload
+  end
+
+  test 'a replacement after a 404 still refreshes metadata' do
+    repo = pending_metadata_repo
+    Repository.any_instance.stubs(:sync)
+    stub_request(:get, "#{PARSER_DOMAIN}/api/v1/jobs/original").to_return(status: 404)
+    ParseDependenciesWorker.perform_one
+    assert_equal 'replacement', repo.reload.dependency_job_id
+    ParseDependenciesWorker.perform_one
+    UpdateMetadataFilesWorker.drain
+    assert_equal 'README.md', repo.reload.metadata.dig('files', 'readme')
+    refute repo.metadata.key?('pending_metadata_push')
+  end
+
+  test 'a fresh parse takes over a pending metadata refresh' do
+    repo = pending_metadata_repo
+    assert ParseDependenciesWorker.perform_async(repo.id, true)
+    ParseDependenciesWorker.jobs.reverse!
+    ParseDependenciesWorker.drain
+    UpdateMetadataFilesWorker.drain
+    assert_equal 'README.md', repo.reload.metadata.dig('files', 'readme')
+  end
+
+  test 'an older poll does not repeat a newer push tree lookup' do
+    repo = pending_metadata_repo
+    repo.update!(pushed_at: 1.minute.ago, files_changed: true)
+    Hosts::Github.any_instance.stubs(:fetch_random_token).returns(nil)
+    stub_request(:get, "#{PARSER_DOMAIN}/api/v1/jobs/original")
+      .to_return(body: { id: 'original', status: 'queued' }.to_json)
+      .then.to_return(body: { status: 'complete', url: repo.download_url, results: { manifests: [] } }.to_json)
+    tree = stub_request(:get, "https://api.github.com/repos/#{repo.full_name}/git/trees/main?recursive=true")
+      .to_return(headers: { 'Content-Type' => 'application/json' },
+                 body: { truncated: false, tree: [{ type: 'blob', path: 'README.md' }] }.to_json)
+    SyncExtraDetailsWorker.new.perform(repo.id)
+    ParseDependenciesWorker.drain
+    UpdateMetadataFilesWorker.drain
+    assert_requested tree, times: 1
+    refute repo.reload.metadata.key?('pending_metadata_push')
+  end
+
+  test 'the next push after 30 days rechecks the tree for hidden attributes' do
+    repo = create(:github_repository, files_changed: true, default_branch: 'main', pushed_at: 1.hour.ago,
+                  tags_last_synced_at: Time.current,
+                  metadata: { has_gitattributes: false, gitattributes_checked_at: 31.days.ago.iso8601 })
+    Hosts::Github.any_instance.stubs(:fetch_random_token).returns(nil)
+    stub_request(:post, "#{PARSER_DOMAIN}/api/v1/jobs").with(query: { url: repo.download_url })
+      .to_return(body: { id: 'new', status: 'queued' }.to_json)
+    stub_request(:get, "https://api.github.com/repos/#{repo.full_name}/git/trees/main?recursive=true")
+      .to_return(headers: { 'Content-Type' => 'application/json' },
+                 body: { truncated: false, tree: [{ type: 'blob', path: '.gitattributes' }] }.to_json)
+    SyncExtraDetailsWorker.new.perform(repo.id)
+    assert_equal true, repo.reload.metadata['has_gitattributes']
+  end
+
+  test 'an older Parser response without paths falls back to the GitHub tree' do
+    repo = create(:github_repository, files_changed: true, default_branch: 'main', pushed_at: 1.hour.ago,
+                  tags_last_synced_at: Time.current, metadata: { has_gitattributes: false, gitattributes_checked_at: Time.current.iso8601 })
+    Hosts::Github.any_instance.stubs(:fetch_random_token).returns(nil)
+    stub_request(:post, "#{PARSER_DOMAIN}/api/v1/jobs").with(query: { url: repo.download_url })
+      .to_return(body: { status: 'complete', url: repo.download_url, results: { manifests: [] } }.to_json)
+    stub_request(:get, "https://api.github.com/repos/#{repo.full_name}/git/trees/main?recursive=true")
+      .to_return(headers: { 'Content-Type' => 'application/json' },
+                 body: { truncated: false, tree: %w[.gitattributes README.md].map { |path| { type: 'blob', path: path } } }.to_json)
+    SyncExtraDetailsWorker.new.perform(repo.id)
+    UpdateMetadataFilesWorker.drain
+    assert_equal true, repo.reload.metadata['has_gitattributes']
+    assert_equal 'README.md', repo.metadata.dig('files', 'readme')
   end
 
   test 'extra details leaves the first status check to the scheduled poll' do

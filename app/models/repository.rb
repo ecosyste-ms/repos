@@ -360,7 +360,7 @@ class Repository < ApplicationRecord
     ParseDependenciesWorker.perform_async(*dependency_parse_args)
   end
 
-  def parse_dependencies(fresh: false, &on_pending)
+  def parse_dependencies(fresh: false, metadata_push: nil, &on_pending)
     connection = ecosystem_connection(PARSER_DOMAIN)
     # Retire the old job before posting so a concurrent poll cannot apply its results.
     with_lock { update_column(:dependency_job_id, nil) if dependency_job_id } if fresh
@@ -381,7 +381,7 @@ class Repository < ApplicationRecord
       raise Faraday::ServerError, "Parser returned HTTP #{response.status}"
     end
     payload = response.success? ? Oj.load(response.body) : { "status" => "error" }
-    record_dependency_parsing(payload, &on_pending)
+    record_dependency_parsing(payload, metadata_push, &on_pending)
   ensure
     if acquired
       recovery == :inconclusive ? REDIS.expire(key, 1.day.to_i) : REDIS.del(key)
@@ -408,7 +408,7 @@ class Repository < ApplicationRecord
     :inconclusive
   end
 
-  def record_dependency_parsing(json)
+  def record_dependency_parsing(json, metadata_push = nil)
     expected_job = dependency_job_id
     result = with_lock do
       # A different worker may have replaced this job during the HTTP request.
@@ -435,9 +435,14 @@ class Repository < ApplicationRecord
         attributes[:usage_updated_at] = now if changed
         update!(attributes)
         next :failed if parsed.size != manifests.size
+        :complete
       else
         job_id = json.fetch("id")
-        update_column(:dependency_job_id, job_id) if dependency_job_id != job_id
+        if metadata_push
+          update_columns(dependency_job_id: job_id, metadata: metadata.merge('pending_metadata_push' => metadata_push))
+        elsif dependency_job_id != job_id
+          update_column(:dependency_job_id, job_id)
+        end
         next :pending
       end
     end
@@ -447,10 +452,19 @@ class Repository < ApplicationRecord
     if [:failed, :malformed].include?(result) && dependencies_parsed_at.nil?
       REDIS.set("repositories:dependency_failure:#{id}", "1", ex: 1.day.to_i)
     end
-    return unless result == :pending
+    return unless result
+    unless result == :pending
+      metadata_push ||= metadata&.dig('pending_metadata_push')
+      return unless metadata_push && metadata_push == pushed_at&.iso8601(6)
+
+      paths = json.dig('results', 'metadata_paths') if result == :complete && json['url'] == download_url
+      UpdateMetadataFilesWorker.perform_async(id, paths, metadata_push)
+      return :metadata_queued
+    end
 
     delay = expected_job == dependency_job_id ? 10.minutes : 30.seconds
     block_given? ? yield(delay) : ParseDependenciesWorker.perform_in(delay, *dependency_parse_args)
+    :metadata_queued if metadata_push
   end
 
   def enqueue_usage_update
@@ -525,8 +539,8 @@ class Repository < ApplicationRecord
     SyncExtraDetailsWorker.perform_async(id)
   end
 
-  def parse_dependencies_for_sync
-    parse_dependencies
+  def parse_dependencies_for_sync(metadata_push: nil)
+    parse_dependencies(metadata_push: metadata_push)
   rescue Faraday::ServerError, Faraday::TimeoutError, Faraday::ConnectionFailed
     parse_dependencies_async
   end
@@ -537,8 +551,11 @@ class Repository < ApplicationRecord
     return unless files_changed? || force
     if pushed_at.present? || force
       parsed_since_push = pushed_at && dependencies_parsed_at && dependencies_parsed_at > pushed_at
-      parse_dependencies_for_sync unless parsed_since_push
-      update_metadata_files
+      unless parsed_since_push
+        metadata_push = pushed_at.iso8601(6) if !force && !dependency_job_id && archive_metadata?
+        result = parse_dependencies_for_sync(metadata_push: metadata_push)
+      end
+      update_metadata_files unless result == :metadata_queued
       if force || !host.kind.casecmp?('github')
         download_tags
       elsif tags_last_synced_at.nil? || tags_last_synced_at <= GithubTagChecks::INTERVAL.ago
@@ -555,8 +572,8 @@ class Repository < ApplicationRecord
     host.get_file_contents(self, path)
   end
 
-  def get_file_list
-    host.get_file_list(self)
+  def get_file_list(&)
+    host.get_file_list(self, &)
   end
 
   def download_tags(&)
@@ -604,8 +621,25 @@ class Repository < ApplicationRecord
     PackageUsage.host(host.name).repo_uuid(uuid)
   end
 
-  def fetch_metadata_files_list
-    file_list = get_file_list
+  def archive_metadata?
+    metadata&.dig('has_gitattributes') == false && host.kind.casecmp?('github') &&
+      metadata['gitattributes_checked_at'].to_s > 30.days.ago.utc.iso8601
+  end
+
+  def usable_metadata_paths?(paths)
+    return false unless archive_metadata? && paths.is_a?(Array) && paths.any?
+    return false unless paths.all? { |path| path.is_a?(String) && path.present? }
+    return false if has_attributes_file?(paths)
+
+    (metadata['files'].to_h.values.compact - paths).empty?
+  end
+
+  def has_attributes_file?(paths)
+    paths.any? { |path| path == '.gitattributes' || path.end_with?('/.gitattributes') }
+  end
+
+  def fetch_metadata_files_list(paths = nil, &)
+    file_list = paths || get_file_list(&)
     return if file_list.blank?
     {
       readme: find_readme_file(file_list),
@@ -656,9 +690,18 @@ class Repository < ApplicationRecord
       end
   end
 
-  def update_metadata_files
-    metadata_files = fetch_metadata_files_list
+  def update_metadata_files(paths = nil)
+    metadata_files = fetch_metadata_files_list(paths) do |files, truncated|
+      if truncated == false
+        metadata['has_gitattributes'] = has_attributes_file?(files)
+        metadata['gitattributes_checked_at'] = Time.current.utc.iso8601
+      else
+        metadata.delete('has_gitattributes')
+        metadata.delete('gitattributes_checked_at')
+      end
+    end
     return if metadata_files.nil?
+    metadata.delete('pending_metadata_push')
     previous_metadata = metadata.deep_stringify_keys
     metadata["files"] = metadata_files
     save
