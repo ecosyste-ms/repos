@@ -56,6 +56,7 @@ class RepositoryInactiveSyncTest < ActiveSupport::TestCase
 
     Repository.enqueue_inactive_sync_batch
     assert_equal [[other.id]], queued_arguments
+    assert_equal 'default', SyncInactiveRepositoryWorker.jobs.sole['queue']
     assert_equal other.id.to_s, REDIS.get(Repository::INACTIVE_SYNC_CURSOR_KEY)
 
     REDIS.del(GitlabRateLimit::PAUSE_KEY)
@@ -63,6 +64,7 @@ class RepositoryInactiveSyncTest < ActiveSupport::TestCase
     Repository.enqueue_inactive_sync_batch
     assert_equal paused.map { |repo| [repo.id] }, queued_arguments
     first, second = SyncInactiveRepositoryWorker.jobs
+    assert_equal %w[gitlab gitlab], [first, second].map { |job| job['queue'] }
     assert_in_delta 0.25, second.fetch('at') - first.fetch('at'), 0.001
     assert_equal 0, REDIS.zcard(Repository::GITLAB_PENDING_KEY)
   end

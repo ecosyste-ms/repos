@@ -165,14 +165,14 @@ class Repository < ApplicationRecord
 
     start = GitlabRateLimit.reserve(ids.size)
     times = ids.each_index.map { |i| start + i * GitlabRateLimit::SLOT_MS / 1000.0 }
-    enqueue_inactive_ids(ids, at: times)
+    enqueue_inactive_ids(ids, queue: 'gitlab', at: times)
     REDIS.zrem(GITLAB_PENDING_KEY, ids)
   end
 
-  def self.enqueue_inactive_ids(ids, at: nil)
+  def self.enqueue_inactive_ids(ids, queue: 'default', at: nil)
     Sidekiq::Client.push_bulk(
       'class' => 'SyncInactiveRepositoryWorker',
-      'queue' => 'default',
+      'queue' => queue,
       'args' => ids.map { |id| [id] },
       'at' => at
     )

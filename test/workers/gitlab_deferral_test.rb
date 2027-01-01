@@ -38,18 +38,23 @@ class GitlabDeferralTest < ActiveSupport::TestCase
     UpdateRepositoryWorker.clear
   end
 
-  test 'deferred jobs share the inactive sweep schedule' do
+  test 'deferred sweeps keep their gitlab lock and share the inactive sweep schedule' do
     repo = create(:repository, host: create(:gitlab_host), last_synced_at: 2.weeks.ago)
     start = GitlabRateLimit.reserve(1000, delay: 3600)
     Hosts::Gitlab.any_instance.expects(:update_from_host).raises(GitlabRateLimit::Deferred.new('gitlab.com', 3600))
 
-    SyncInactiveRepositoryWorker.perform_async(repo.id)
+    worker = SyncInactiveRepositoryWorker.set(queue: 'gitlab')
+    jid = worker.perform_async(repo.id)
     SyncInactiveRepositoryWorker.perform_one
 
-    assert_in_delta start + 250, SyncInactiveRepositoryWorker.jobs.sole.fetch('at'), 0.1
+    scheduled = SyncInactiveRepositoryWorker.jobs.sole
+    assert_in_delta start + 250, scheduled.fetch('at'), 0.1
+    assert_equal jid, scheduled['jid']
+    assert_equal 'gitlab', scheduled['queue']
+    assert_not worker.perform_async(repo.id)
   end
 
-  test 'a local pause preserves the job and its lock without spending retries' do
+  test 'a deferred GitLab.com sweep moves to gitlab without spending retries or leaving a default lock' do
     repo = create(:repository, host: create(:gitlab_host), last_synced_at: 2.weeks.ago)
     worker = SyncInactiveRepositoryWorker
     jid = worker.perform_async(repo.id)
@@ -63,11 +68,23 @@ class GitlabDeferralTest < ActiveSupport::TestCase
     assert_equal 24, scheduled['retry_count']
     assert_equal [repo.id], scheduled['args']
     assert_operator scheduled.fetch('at'), :>=, started + 3600
-    assert_not worker.perform_async(repo.id)
+    assert_equal 'gitlab', scheduled['queue']
+    assert_not worker.set(queue: 'gitlab').perform_async(repo.id)
+    assert worker.perform_async(repo.id)
 
     Hosts::Gitlab.any_instance.expects(:update_from_host).once
     worker.perform_one
-    assert_empty worker.jobs
-    assert worker.perform_async(repo.id)
+    assert_equal 'default', worker.jobs.sole['queue']
+    assert worker.set(queue: 'gitlab').perform_async(repo.id)
+  end
+
+  test 'deferred inactive syncs on other GitLab hosts keep their queue' do
+    host = create(:gitlab_host, name: 'salsa.debian.org', url: 'https://salsa.debian.org')
+    repo = create(:repository, host: host, last_synced_at: 2.weeks.ago)
+    Hosts::Gitlab.any_instance.expects(:update_from_host).raises(GitlabRateLimit::Deferred.new('salsa.debian.org', 60))
+    SyncInactiveRepositoryWorker.perform_async(repo.id)
+    SyncInactiveRepositoryWorker.perform_one
+
+    assert_equal 'default', SyncInactiveRepositoryWorker.jobs.sole['queue']
   end
 end
