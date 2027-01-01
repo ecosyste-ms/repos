@@ -460,9 +460,6 @@ module Hosts
         else
           fetch_tags_graphql(repository)
         end
-        if res&.dig(:errors)&.any? { |error| error[:type] == 'RATE_LIMITED' }
-          raise GithubRateLimitUnavailable.new(GithubTokenPool::DEFAULT_SECONDARY_PAUSE)
-        end
         no_releases = res&.dig(:data, :repository, :releases, :totalCount) == 0 unless cursor
         refs = res&.dig(:data, :repository, :refs)
         return [nil, false] if !refs && cursor.nil?
@@ -574,7 +571,11 @@ module Hosts
 
     def tag_query(query)
       response = api_client.agent.call(:post, "/graphql", { query: query }.to_json)
-      JSON.parse(response.body, symbolize_names: true)
+      result = JSON.parse(response.body, symbolize_names: true)
+      if result[:errors]&.any? { |error| error[:type] == 'RATE_LIMITED' }
+        raise GithubRateLimitUnavailable.new(GithubTokenPool.new.retry_after(response.headers))
+      end
+      result
     end
 
     def map_tags(nodes)

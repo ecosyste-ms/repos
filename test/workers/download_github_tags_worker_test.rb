@@ -127,6 +127,22 @@ class DownloadGithubTagsWorkerTest < ActiveSupport::TestCase
     assert_nil repos.first.reload.tags_last_synced_at
   end
 
+  test 'a throttled continuation stops Actions refreshes but still parses stored tags across batches' do
+    repos = Array.new(11) { |i| project(full_name: "org/action#{i}", owner: 'org') }
+    tags = [repos.first, repos.last].map { |repo| create(:tag, repository: repo) }
+    Repository.stubs(:github_actions_package_names).returns(repos.map(&:full_name))
+    CronLock.expects(:acquire).yields
+    data = repos.to_h { |repo| ["r#{repo.id}", page('v1', more: true)] }
+    query = stub_request(:post, @endpoint).to_return(headers: @json, body: { data: data }.to_json)
+      .then.to_return(headers: @json, body: { errors: [{ type: 'RATE_LIMITED' }] }.to_json)
+
+    Rake::Task['repositories:fetch_dependencies_for_github_actions_tags'].execute
+
+    assert_requested query, times: 2
+    assert_equal tags.map(&:id).sort, ParseTagDependenciesWorker.jobs.map { |job| job['args'].sole }.sort
+    assert_nil repos.first.reload.tags_last_synced_at
+  end
+
   test 'a missing Actions repository does not prevent importing the other aliases' do
     good = project
     missing = project
@@ -306,6 +322,28 @@ class DownloadGithubTagsWorkerTest < ActiveSupport::TestCase
     assert_requested query, times: 1
     assert_empty DownloadTagsWorker.jobs
     assert repos.none? { |repo| repo.reload.tags_last_synced_at }
+  end
+
+  test 'a throttle anywhere in a mixed response takes priority over individual fallbacks' do
+    repos = [project, project]
+    errors = [{ type: 'NOT_FOUND' }, { type: 'RATE_LIMITED', path: ["r#{repos.last.id}"] }]
+    stub_request(:post, @endpoint).to_return(headers: @json, body: { errors: errors }.to_json)
+
+    assert_raises(GithubRateLimitUnavailable) { DownloadGithubTagsWorker.new.perform(repos.map(&:id)) }
+    assert_empty DownloadTagsWorker.jobs
+  end
+
+  test 'a throttled importance release request without Retry-After uses the default delay' do
+    repo = project
+    data = { "r#{repo.id}" => page.merge(releases: { totalCount: 1 }) }
+    stub_request(:post, @endpoint).to_return(headers: @json, body: { data: data }.to_json)
+    stub_request(:get, "https://api.github.com/repos/#{repo.full_name}/releases")
+      .with(query: { per_page: '100' }).to_return(status: 429)
+
+    error = assert_raises(GithubRateLimitUnavailable) { DownloadGithubTagsWorker.new.perform([repo.id], 'critical') }
+    assert_equal 60, error.retry_after
+    assert_nil repo.reload.tags_last_synced_at
+    assert_empty DownloadTagsWorker.jobs
   end
 
   test 'a secondary limit on the initial query defers the whole importance batch' do

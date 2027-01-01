@@ -12,9 +12,7 @@ class DownloadGithubTagsWorker
       .where("lower(hosts.kind) = 'github'").preload(:host).to_a
     return if repositories.empty?
 
-    repositories.first.host.host_instance.download_tag_batch(repositories, isolate_errors: group.nil?) do |repo, error|
-      raise GithubRateLimitUnavailable.new(GithubTokenPool::DEFAULT_SECONDARY_PAUSE) if error == 'RATE_LIMITED'
-
+    repositories.first.host.host_instance.download_tag_batch(repositories, isolate_errors: group.nil?) do |repo|
       if group
         DownloadTagsWorker.perform_async(repo.id, group)
       else
