@@ -20,6 +20,7 @@ namespace :repositories do
       if Sidekiq::Queue.new('default').size < 10_000
         Repository.enqueue_inactive_sync_batch
       end
+      Repository.enqueue_pending_gitlab_syncs if Sidekiq::Queue.new('gitlab').size < 1_000
     end
   end
 

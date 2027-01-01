@@ -145,7 +145,6 @@ class Repository < ApplicationRecord
     gitlab_id = Host.find_by_name('gitlab.com')&.id
     gitlab, other = rows.partition { |_, host_id| gitlab_id && host_id == gitlab_id }
     REDIS.zadd(GITLAB_PENDING_KEY, gitlab.map { |id, _| [id, id] }) if gitlab.any?
-    enqueue_pending_gitlab_syncs
 
     if rows.empty?
       REDIS.del(INACTIVE_SYNC_CURSOR_KEY, INACTIVE_SYNC_END_ID_KEY)
@@ -165,14 +164,14 @@ class Repository < ApplicationRecord
 
     start = GitlabRateLimit.reserve(ids.size)
     times = ids.each_index.map { |i| start + i * GitlabRateLimit::SLOT_MS / 1000.0 }
-    enqueue_inactive_ids(ids, at: times)
+    enqueue_inactive_ids(ids, queue: 'gitlab', at: times)
     REDIS.zrem(GITLAB_PENDING_KEY, ids)
   end
 
-  def self.enqueue_inactive_ids(ids, at: nil)
+  def self.enqueue_inactive_ids(ids, queue: 'default', at: nil)
     Sidekiq::Client.push_bulk(
       'class' => 'SyncInactiveRepositoryWorker',
-      'queue' => 'default',
+      'queue' => queue,
       'args' => ids.map { |id| [id] },
       'at' => at
     )
