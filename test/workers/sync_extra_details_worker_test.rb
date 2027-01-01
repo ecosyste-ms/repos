@@ -118,6 +118,30 @@ class SyncExtraDetailsWorkerTest < ActiveSupport::TestCase
     assert_not_requested @tags
   end
 
+  test 'a GitHub pause leaves checks pending until the next flush' do
+    GithubTagChecks.enqueue(@repo.id)
+    GithubTokenPool.new.pause_globally(90)
+    flush_checks
+    assert_not_requested @tags
+    assert_equal [@repo.id.to_s], REDIS.smembers(GithubTagChecks::PENDING)
+
+    REDIS.del(GithubTokenPool::GLOBAL_PAUSE_KEY)
+    Rake::Task['repositories:flush_tag_checks'].execute
+    assert_equal [@repo.id], DownloadGithubTagsWorker.jobs.sole['args'].first
+  ensure
+    REDIS.del(GithubTokenPool::GLOBAL_PAUSE_KEY)
+  end
+
+  test 'a concurrent enqueue can fill the tags queue during a flush' do
+    20.times { |i| GithubTagChecks.enqueue(i + 1) }
+    Sidekiq::Queue.any_instance.stubs(:size).returns(58, 58, 60)
+
+    Rake::Task['repositories:flush_tag_checks'].execute
+
+    assert_equal 10, DownloadGithubTagsWorker.jobs.sole['args'].first.size
+    assert_equal 10, REDIS.scard(GithubTagChecks::PENDING)
+  end
+
   test 'busy tag queues and rejected enqueues leave pending IDs for the next flush' do
     @repo.update_column(:tags_last_synced_at, nil)
     SyncExtraDetailsWorker.new.perform(@repo.id)

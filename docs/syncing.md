@@ -37,7 +37,9 @@ Jobs are enqueued in batches of 1000. The [`Import`](../app/models/import.rb) mo
 
 ## Tags and releases
 
-On GitHub, [`sync_extra_details`](../app/models/repository.rb) checks tags on the first push it processes and on later pushes at least a month after the last successful check. Forced syncs and pushes on other supported forges bypass that interval.
+On GitHub, [`sync_extra_details`](../app/models/repository.rb) adds the repository ID to a Redis set on the first push it processes and on later pushes at least a month after the last successful tag check. Repeated pushes leave one entry per repository.
+
+Every minute, `repositories:flush_tag_checks` queues batches of up to ten repositories on `tags`. It stops when the queue holds 60 jobs or a global GitHub rate limit pauses requests. The task logs how many IDs remain pending. Workers skip repositories that another sync has already refreshed.
 
 Several paths also refresh tags between pushes.
 
@@ -76,7 +78,7 @@ When a repository's files have changed (the `files_changed` flag is set because 
 
 1. **Parse dependencies** via [`parse_dependencies`](../app/models/repository.rb#L174) -- submits the repo's archive to parser.ecosyste.ms, which returns manifest files and their dependencies. If the parser job is still running, retries in 10 minutes. On completion, records manifests and dependencies, then updates [`RepositoryUsage`](../app/models/repository_usage.rb) records.
 2. **Update metadata files** via [`update_metadata_files`](../app/models/repository.rb#L377) -- fetches the file list from archives.ecosyste.ms and looks for README, CHANGELOG, LICENSE, FUNDING, SECURITY, CITATION, and other standard files. Parses FUNDING.yaml/json for funding links.
-3. **Download tags and releases** via [`download_tags`](../app/models/repository.rb) if due or forced.
+3. Queue routine GitHub tag checks when due. Forced syncs and other supported forges call [`download_tags`](../app/models/repository.rb) directly.
 4. **Sync scorecard** via `sync_scorecard_async` -- fetches the OpenSSF Scorecard from api.scorecard.dev.
 
 The [`repositories:sync_extra_details`](../lib/tasks/repositories.rake#L22) cron task runs every 5 minutes (though the task body is currently commented out -- extra details are triggered reactively when `files_changed` is set during sync).
