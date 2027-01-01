@@ -159,6 +159,34 @@ module Hosts
       hash.slice(*repository_columns)
     end
 
+    def dependency_tree(repository)
+      middleware = Octokit.middleware.dup
+      middleware.delete(Faraday::Retry::Middleware)
+      client = api_client(nil, middleware: middleware, connection_options: { request: { open_timeout: 2, timeout: 6 } })
+      base = Octokit::Repository.path(repository.full_name)
+      details = JSON.parse(client.agent.call(:get, base).body)
+      return unless details.is_a?(Hash) && details["private"] == false && details["visibility"] == "public"
+
+      branch = CGI.escapeURIComponent(repository.default_branch.presence || "master")
+      commit = client.agent.call(:get, "#{base}/commits/heads/#{branch}", headers: { accept: "application/vnd.github.sha" }).body.strip
+      return unless commit.match?(/\A[0-9a-f]{40}\z/)
+
+      response = client.agent.call(:get, "#{base}/git/trees/#{commit}", query: { recursive: true })
+      tree = JSON.parse(response.body)
+      return unless tree.is_a?(Hash) && tree["truncated"] == false && tree["tree"].is_a?(Array)
+
+      files = tree["tree"].filter_map do |entry|
+        return unless entry.is_a?(Hash)
+        next if %w[tree commit].include?(entry["type"]) || entry["mode"] == "120000"
+        return unless entry["type"] == "blob" && %w[100644 100755].include?(entry["mode"])
+
+        entry.slice("path", "size", "sha")
+      end
+      { commit: commit, complete: true, tree: files }
+    rescue GithubRateLimitUnavailable, Octokit::Error, Faraday::Error, JSON::ParserError
+      nil
+    end
+
     def get_file_list(repository)
       path = "#{Octokit::Repository.path(repository.full_name)}/git/trees/#{repository.default_branch}"
       # Read paths without building a Sawyer resource for every entry.
