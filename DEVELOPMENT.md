@@ -66,7 +66,7 @@ You can list all of the available rake tasks with the following command:
 
 ## Background tasks
 
-Background tasks are handled by [sidekiq](https://github.com/mperham/sidekiq), the workers live in [app/sidekiq](app/sidekiq/).
+Background tasks are handled by [sidekiq](https://github.com/sidekiq/sidekiq), the workers live in [app/sidekiq](app/sidekiq/).
 
 Sidekiq is automatically run by `bin/dev`, but if you need to run it manually, run the following command:
 
