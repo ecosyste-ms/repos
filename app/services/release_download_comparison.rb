@@ -13,7 +13,7 @@ class ReleaseDownloadComparison
 
   INSTALLER = /\.(apk|appimage|deb|dmg|exe|flatpak|msi|msix|msixbundle|pkg|rpm|snap)\z/i
   METADATA = /
-    \.(asc|blockmap|cdx|crt|json|md5|minisig|pem|sbom|sha1|sha256|sha256sum|sha512|sig|sigstore|spdx|txt|yaml|yml)\z
+    \.(asc|blockmap|cdx|crt|json|md5(sum)?|minisig|pem|sbom|sha\d+(sum)?|sig|sigstore|spdx|txt|yaml|yml)\z
     | \A(appcast.*\.xml|(sha\d+|md5)sums?|checksums?|releases|version)\z
   /ix
 
@@ -88,8 +88,8 @@ class ReleaseDownloadComparison
   # Assets are parsed in Ruby because Postgres rejects escaped null characters in asset labels.
   def each_repository_releases(ids)
     scope = Release.where(repository_id: ids).where("draft IS NOT TRUE").order(:repository_id)
-      .select("id, repository_id, assets::text AS assets_json",
-              "extract(epoch FROM last_synced_at)::bigint AS synced_epoch",
+      .select("coalesce(uuid, 'row-' || id) AS release_key, repository_id, assets::text AS assets_json",
+              "(extract(epoch FROM last_synced_at) * 1000000)::bigint AS synced_microseconds",
               "extract(epoch FROM coalesce(published_at, created_at))::bigint AS published_epoch")
     current = nil
     releases = nil
@@ -107,31 +107,40 @@ class ReleaseDownloadComparison
 
   # Keeps the latest count for each asset ID without holding every release body or asset in memory.
   class ReleaseTotals
-    attr_reader :assets, :count, :missing_counts, :first_published, :last_synced
+    attr_reader :assets, :missing_counts, :first_published
 
     def initialize
       @assets = {}
-      @count = 0
+      @release_keys = Set.new
       @missing_counts = 0
       @first_published = nil
       @last_synced = nil
     end
 
+    # Duplicate rows can share a GitHub release ID until the next cleanup.
+    def count
+      @release_keys.size
+    end
+
+    def last_synced
+      @last_synced && @last_synced / 1_000_000
+    end
+
     def add(row)
-      release_id = row["id"].to_i
-      synced = row["synced_epoch"]&.to_i
+      release_key = row["release_key"]
+      synced = row["synced_microseconds"]&.to_i
       published = row["published_epoch"].to_i
-      @count += 1
+      @release_keys.add(release_key)
       @first_published = [@first_published, published].compact.min
       @last_synced = [@last_synced, synced].compact.max
 
       parsed = row["assets_json"] && JSON.parse(row["assets_json"])
       return @missing_counts += 1 unless parsed.is_a?(Array)
 
-      parsed.each { |asset| add_asset(asset, release_id, synced.to_i, published) }
+      parsed.each { |asset| add_asset(asset, release_key, synced.to_i, published) }
     end
 
-    def add_asset(asset, release_id, synced, published)
+    def add_asset(asset, release_key, synced, published)
       key = asset["id"] || asset["browser_download_url"] if asset.is_a?(Hash)
       downloads = asset["download_count"] if key
       return @missing_counts += 1 unless downloads.is_a?(Integer) && !downloads.negative?
@@ -139,7 +148,7 @@ class ReleaseDownloadComparison
       previous = @assets[key]
       return if previous && ([previous[:synced], previous[:downloads]] <=> [synced, downloads]) >= 0
 
-      @assets[key] = { name: asset["name"], downloads: downloads, release_id: release_id, synced: synced, published: published }
+      @assets[key] = { name: asset["name"], downloads: downloads, release_key: release_key, synced: synced, published: published }
     end
   end
 
@@ -185,8 +194,8 @@ class ReleaseDownloadComparison
   # One installation can fetch several files, so also count only the most downloaded file in each release.
   def largest_asset_per_release(assets)
     assets.reject { |asset| self.class.asset_kind(asset[:name]) == :metadata }
-      .group_by { |asset| asset[:release_id] }
-      .sum { |_id, files| files.map { |file| file[:downloads] }.max }
+      .group_by { |asset| asset[:release_key] }
+      .sum { |_key, files| files.map { |file| file[:downloads] }.max }
   end
 
   def importance_groups(ids)

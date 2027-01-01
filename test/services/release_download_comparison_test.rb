@@ -78,6 +78,27 @@ class ReleaseDownloadComparisonTest < ActiveSupport::TestCase
     assert_equal 2, row[:releases]
   end
 
+  test "uses the newer count when two syncs fall within the same second" do
+    repo = repository
+    release(repo, [asset(1, 50)], last_synced_at: @now - 1.day + 0.1)
+    release(repo, [asset(1, 40)], last_synced_at: @now - 1.day + 0.2)
+
+    assert_equal 40, compare[:rankings][:downloads][:highest].sole[:downloads]
+  end
+
+  test "treats duplicate rows for one GitHub release as a single release" do
+    repo = repository
+    release(repo, [asset(1, 100), asset(2, 80)], uuid: "123", last_synced_at: @now - 2.days)
+    release(repo, [asset(1, 90)], uuid: "123", last_synced_at: @now - 1.day)
+    release(repo, [asset(3, 5)], uuid: nil)
+    release(repo, [asset(4, 6)], uuid: nil)
+
+    row = compare[:rankings][:downloads][:highest].sole
+    assert_equal 181, row[:downloads]
+    assert_equal 101, row[:largest_asset_per_release]
+    assert_equal 3, row[:releases]
+  end
+
   test "separates missing data from zero downloads" do
     repository(tags_last_synced_at: nil)
     repository
@@ -143,7 +164,7 @@ class ReleaseDownloadComparisonTest < ActiveSupport::TestCase
   end
 
   test "recognises update manifests, checksums and signatures" do
-    %w[version.txt latest-mac.yml app.dmg.blockmap SHA256SUMS app.exe.sig appcast.xml RELEASES].each do |name|
+    %w[version.txt latest-mac.yml app.dmg.blockmap SHA256SUMS app.sha256sum app.sha512sum app.md5sum app.sha384 app.exe.sig appcast.xml RELEASES].each do |name|
       assert_equal :metadata, ReleaseDownloadComparison.asset_kind(name), name
     end
     %w[app.dmg app.EXE app.AppImage app.deb].each { |name| assert_equal :installer, ReleaseDownloadComparison.asset_kind(name), name }
