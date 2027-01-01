@@ -163,7 +163,10 @@ class Host < ApplicationRecord
       ActiveRecord::Base.transaction do
         repo = repositories.find_by(uuid: repo_hash[:uuid]) if repo_hash[:uuid].present?
         if repo.nil?
-          next if source == 'opendigger' && repo_hash[:fork]
+          if source == 'opendigger' && repo_hash[:fork]
+            OpenDiggerImporter.remember_fork(repo_hash[:uuid])
+            next
+          end
 
           repo = repositories.new(uuid: repo_hash[:id], full_name: repo_hash[:full_name])
         end

@@ -174,10 +174,61 @@ class OpenDiggerImporterTest < ActiveSupport::TestCase
     assert @host.find_repository('owner/fork').fork?
   end
 
+  test 'skips repeat discoveries of a rejected fork until it expires or the name is reused' do
+    Rails.stubs(:cache).returns(ActiveSupport::Cache::MemoryStore.new)
+    attributes = { full_name: 'Owner/Fork', uuid: 123, created_at: 1.day.ago, fork: true }
+    Hosts::Github.any_instance.expects(:fetch_repository).once.returns(attributes)
+    SyncRepositoryWorker.new.perform(@host.id, 'owner/fork', 'opendigger')
+    push = event('PushEvent', 'owner/fork')
+    push[:repo][:id] = 123
+    stub_request(:get, @url).to_return(body: archive([push]))
+
+    assert_equal 0, @importer.process(enqueue: true)[:ping_jobs]
+    assert_empty PingWorker.jobs
+    assert_equal 1, GithubEventImporter.new(@host, source: :gharchive).process([push.deep_stringify_keys])[:ping_jobs]
+    travel 8.days do
+      assert_equal 1, @importer.preview[:ping_jobs]
+    end
+
+    replacement = event('PushEvent', 'owner/fork')
+    replacement[:repo][:id] = 456
+    stub_request(:get, @url).to_return(body: archive([replacement, push]))
+    assert_equal 1, @importer.preview[:ping_jobs]
+
+    push[:repo].delete(:id)
+    stub_request(:get, @url).to_return(body: archive([push]))
+    assert_equal 1, @importer.preview[:ping_jobs]
+    stub_request(:get, @url).to_return(body: archive([replacement]))
+    assert_equal 1, @importer.preview[:ping_jobs]
+  end
+
+  test 'an independent ping makes a previously rejected fork eligible for OpenDigger again' do
+    Rails.stubs(:cache).returns(ActiveSupport::Cache::MemoryStore.new)
+    create(:owner, host: @host, login: 'owner')
+    attributes = { owner: 'owner', full_name: 'owner/fork', uuid: '123', created_at: 1.day.ago, updated_at: 1.hour.ago, fork: true }
+    Hosts::Github.any_instance.stubs(:fetch_repository).returns(attributes)
+    SyncRepositoryWorker.new.perform(@host.id, 'owner/fork', 'opendigger')
+    PingWorker.new.perform(@host.name, 'owner/fork')
+    SyncRepositoryWorker.drain
+    repo = @host.repositories.find_by!(uuid: '123')
+    repo.update_column(:last_synced_at, 8.days.ago)
+    push = event('PushEvent', 'owner/fork')
+    push[:repo][:id] = 123
+    stub_request(:get, @url).to_return(body: archive([push]))
+
+    @importer.process(enqueue: true)
+    PingWorker.drain
+    assert_equal [[repo.id, false]], UpdateRepositoryWorker.jobs.pluck('args')
+  end
+
   test 'recognizes a renamed fork by GitHub ID' do
+    Rails.stubs(:cache).returns(ActiveSupport::Cache::MemoryStore.new)
+    OpenDiggerImporter.remember_fork(789)
     create(:owner, host: @host, login: 'owner')
     known = create(:repository, host: @host, full_name: 'owner/old', owner: 'owner', uuid: '789', fork: true)
-    stub_request(:get, @url).to_return(body: archive([event('PushEvent', 'owner/renamed')]))
+    push = event('PushEvent', 'owner/renamed')
+    push[:repo][:id] = 789
+    stub_request(:get, @url).to_return(body: archive([push]))
     REDIS.stubs(:exists?).with(@key).returns(false)
     REDIS.stubs(:set).with(@key, '1', ex: 7.days.to_i)
     Hosts::Github.any_instance.stubs(:fetch_repository).with('owner/renamed')

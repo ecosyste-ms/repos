@@ -8,6 +8,7 @@ class GithubEventImporter
 
   def process(events, enqueue: false, limit: nil)
     names = {}
+    github_ids = {}
     releases = Set.new
     tag_checks = Set.new
     count = 0
@@ -22,6 +23,10 @@ class GithubEventImporter
 
       key = name.downcase
       names[key] ||= name
+      if @source == :opendigger
+        uuid = event['repo']['id']&.to_s
+        github_ids[key] = github_ids.fetch(key, uuid) == uuid ? uuid : nil
+      end
       releases.add(key) if signal == :release
       tag_checks.add(key) if signal == :release || signal == :tag
       count += 1
@@ -29,7 +34,7 @@ class GithubEventImporter
     end
 
     # Finish validating the gzip stream before submitting any jobs.
-    process_repositories(names, tag_checks, enqueue: enqueue).merge(repositories_with_releases: releases.size)
+    process_repositories(names, tag_checks, github_ids, enqueue: enqueue).merge(repositories_with_releases: releases.size)
   end
 
   def event_signal(event)
@@ -49,7 +54,7 @@ class GithubEventImporter
     end
   end
 
-  def process_repositories(names, tag_checks, enqueue:)
+  def process_repositories(names, tag_checks, github_ids, enqueue:)
     stats = { repositories_processed: names.size,
               recent: 0, stale: 0, unknown: 0, removed: 0, ping_jobs: 0, tag_jobs: 0 }
     stats[:pings_enqueued] = stats[:tags_enqueued] = 0 if enqueue
@@ -59,6 +64,10 @@ class GithubEventImporter
     names.each_slice(BATCH_SIZE) do |batch|
       records = @host.repositories.where('lower(full_name) IN (?)', batch.map(&:first))
         .pluck(:full_name, :id, :last_synced_at, :status).index_by { |row| row.first.downcase }
+      if @source == :opendigger
+        unknown_ids = batch.filter_map { |key, _| github_ids[key] unless records.key?(key) }
+        forks = OpenDiggerImporter.unindexed_forks(@host, unknown_ids)
+      end
       pings = []
       batch.each do |key, name|
         _, id, synced, status = records[key]
@@ -71,6 +80,7 @@ class GithubEventImporter
           stats[:stale] += 1
         else
           stats[id ? :removed : :unknown] += 1
+          next if !id && forks&.include?(github_ids[key])
         end
         pings << (@source == :opendigger ? ['GitHub', name, false, 'opendigger'] : ['GitHub', name])
       end

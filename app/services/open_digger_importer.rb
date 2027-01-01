@@ -1,4 +1,19 @@
 class OpenDiggerImporter
+  def self.remember_fork(uuid)
+    Rails.cache.write("opendigger:fork:#{uuid}", uuid.to_s, expires_in: 7.days) if uuid.present?
+  end
+
+  def self.unindexed_forks(host, ids)
+    return [] if ids.empty?
+
+    keys = ids.uniq.map { |id| "opendigger:fork:#{id}" }
+    cached = Rails.cache.read_multi(*keys).values
+    return [] if cached.empty?
+
+    # Another service may have indexed the fork under a different name.
+    (cached - host.repositories.where(uuid: cached).pluck(:uuid)).to_set
+  end
+
   def initialize(time)
     @hour = time.getutc.beginning_of_hour
   end
