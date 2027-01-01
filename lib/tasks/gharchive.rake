@@ -107,10 +107,7 @@ namespace :gharchive do
 
   desc "Analyze GHArchive event structures"
   task analyze_events: :environment do
-    require 'net/http'
     require 'json'
-    require 'zlib'
-    require 'stringio'
     
     # Use a known recent date
     date = Date.new(2025, 1, 9)
