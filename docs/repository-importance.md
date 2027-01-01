@@ -59,4 +59,18 @@ An application can become critical the day we start indexing a second distributi
 
 For applications installed outside package managers, we could count downloads of installers and binaries attached to releases. A library bundled in a single Docker image can show up in millions of pulls. Software bills of materials would let us count how many distinct images include that library.
 
+To see which repositories release downloads would add, run the read-only comparison below. It leaves the ranking unchanged.
+
+```shell
+bundle exec rake releases:compare_downloads > release-downloads.json
+```
+
+A full scan can take hours. Set `AFTER_ID` and `UNTIL_ID` to try a range of repository IDs first. `LIMIT` sets the length of each list and defaults to 100.
+
+The task covers public GitHub repositories. It adds up the latest count for each asset ID, leaving out draft releases. Three things affect how to read the totals.
+
+- **Downloads aren't installations.** An updater may fetch `version.txt` every time an application starts. We rank repositories again without checksums, signatures and update manifests. `largest_asset_per_release` counts only the most downloaded remaining file in each release. Names alone can't tell us whether a script downloaded a file or whether the repository hosts binaries for another project, so check `top_assets`, `description` and `homepage`.
+- **Older projects have had longer to collect downloads.** `recent_release_downloads` covers releases published in the past year. We can't count downloads made during the past year because each sync overwrites the previous counts.
+- **Some counts are missing or stale.** `coverage` separates repositories we've never checked from those with no releases, no assets, no recorded counts or zero downloads. We call counts stale if we have no successful check from the past month. Each sync reads up to 1,000 releases, so `over_sync_limit` marks repositories where counts on older releases may no longer change.
+
 Another way to measure attention is to count the people who open issues or pull requests. Before using that measure, we'd check which projects gain or lose each label and whether we have comparable data for GitHub and smaller forges.

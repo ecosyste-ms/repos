@@ -91,4 +91,25 @@ class ReleasesRakeTest < ActiveSupport::TestCase
 
     assert_includes errors, 'Unable to find the GitHub host'
   end
+
+  test 'compare_downloads prints only JSON to stdout and passes the scan range' do
+    env = ENV.slice('LIMIT', 'AFTER_ID', 'UNTIL_ID')
+    ENV.update('LIMIT' => '5', 'AFTER_ID' => '10', 'UNTIL_ID' => '20')
+    comparison = mock
+    comparison.expects(:run).returns({ coverage: { downloaded: 1 } })
+    progress = nil
+    ReleaseDownloadComparison.expects(:new)
+      .with { |options| progress = options[:progress]; options.except(:progress) == { limit: 5, after_id: 10, until_id: 20 } }
+      .returns(comparison)
+
+    output, errors = capture_io do
+      Rake::Task['releases:compare_downloads'].execute
+      progress.call(20, 20, { downloaded: 1 })
+    end
+
+    assert_equal({ 'coverage' => { 'downloaded' => 1 } }, JSON.parse(output))
+    assert_includes errors, 'up to 20 of 20'
+  ensure
+    %w[LIMIT AFTER_ID UNTIL_ID].each { |key| ENV[key] = env[key] }
+  end
 end
