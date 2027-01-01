@@ -50,4 +50,22 @@ namespace :releases do
     end
     puts "Done: processed #{processed} names, linked #{releases_linked} releases, missing #{repositories_missing}; last name #{last_name}"
   end
+
+  desc 'Compare GitHub release asset downloads with importance groups as JSON. Limit the scan with AFTER_ID and UNTIL_ID'
+  task compare_downloads: :environment do
+    windows = 0
+    progress = lambda do |id, last_id, coverage|
+      windows += 1
+      next unless id == last_id || (windows % 100).zero?
+
+      warn "Scanned repository IDs up to #{id} of #{last_id}, #{coverage[:downloaded]} repositories with downloads"
+    end
+    comparison = ReleaseDownloadComparison.new(
+      limit: Integer(ENV.fetch('LIMIT', '100'), 10),
+      after_id: Integer(ENV.fetch('AFTER_ID', '0'), 10),
+      until_id: ENV['UNTIL_ID'].presence && Integer(ENV['UNTIL_ID'], 10),
+      progress: progress
+    )
+    puts JSON.pretty_generate(comparison.run)
+  end
 end
