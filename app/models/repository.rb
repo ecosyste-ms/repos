@@ -410,41 +410,22 @@ class Repository < ApplicationRecord
 
   def record_dependency_parsing(json, metadata_push = nil)
     expected_job = dependency_job_id
+    queued = false
     result = with_lock do
       # A different worker may have replaced this job during the HTTP request.
       next unless dependency_job_id == expected_job
 
-      case json.fetch("status")
-      when "error"
-        update_column(:dependency_job_id, nil)
-        next :failed
-      when "complete"
-        files = json["results"].is_a?(Hash) && json["results"]["manifests"]
-        manifests = files.map(&:with_indifferent_access) if files.is_a?(Array) && files.all?(Hash)
-        unless manifests&.all? { |file| file[:path].present? && (file[:ecosystem] || file[:platform]).present? }
-          update_column(:dependency_job_id, nil)
-          next :malformed
+      outcome = apply_dependency_result(json, metadata_push)
+      if outcome != :pending
+        metadata_push ||= metadata&.dig('pending_metadata_push')
+        if metadata_push && metadata_push == pushed_at&.iso8601(6)
+          paths = json.dig('results', 'metadata_paths') if outcome == :complete && json['url'] == download_url
+          # Roll back retiring the Parser job if Redis cannot accept the refresh.
+          queued = UpdateMetadataFilesWorker.perform_async(id, paths, metadata_push)
+          raise 'Metadata refresh was not queued' unless queued
         end
-        changed = usage_updated_at.nil?
-        parsed = manifests.select { |file| file[:success] != false && file[:dependencies].is_a?(Array) }
-        changed = sync_manifests(parsed) || changed
-        changed = delete_old_manifests(manifests).to_i.positive? || changed
-        now = Time.current
-        attributes = {dependency_job_id: nil}
-        attributes[:dependencies_parsed_at] = now if parsed.size == manifests.size
-        attributes[:usage_updated_at] = now if changed
-        update!(attributes)
-        next :failed if parsed.size != manifests.size
-        :complete
-      else
-        job_id = json.fetch("id")
-        if metadata_push
-          update_columns(dependency_job_id: job_id, metadata: metadata.merge('pending_metadata_push' => metadata_push))
-        elsif dependency_job_id != job_id
-          update_column(:dependency_job_id, job_id)
-        end
-        next :pending
       end
+      outcome
     end
     if result == :malformed
       Rails.error.report(ArgumentError.new("Invalid Parser manifests"), handled: true, context: { repository_id: id })
@@ -452,19 +433,46 @@ class Repository < ApplicationRecord
     if [:failed, :malformed].include?(result) && dependencies_parsed_at.nil?
       REDIS.set("repositories:dependency_failure:#{id}", "1", ex: 1.day.to_i)
     end
-    return unless result
-    unless result == :pending
-      metadata_push ||= metadata&.dig('pending_metadata_push')
-      return unless metadata_push && metadata_push == pushed_at&.iso8601(6)
-
-      paths = json.dig('results', 'metadata_paths') if result == :complete && json['url'] == download_url
-      UpdateMetadataFilesWorker.perform_async(id, paths, metadata_push)
-      return :metadata_queued
-    end
+    return :metadata_queued if queued
+    return unless result == :pending
 
     delay = expected_job == dependency_job_id ? 10.minutes : 30.seconds
     block_given? ? yield(delay) : ParseDependenciesWorker.perform_in(delay, *dependency_parse_args)
     :metadata_queued if metadata_push
+  end
+
+  def apply_dependency_result(json, metadata_push)
+    case json.fetch("status")
+    when "error"
+      update_column(:dependency_job_id, nil)
+      return :failed
+    when "complete"
+      files = json["results"].is_a?(Hash) && json["results"]["manifests"]
+      manifests = files.map(&:with_indifferent_access) if files.is_a?(Array) && files.all?(Hash)
+      unless manifests&.all? { |file| file[:path].present? && (file[:ecosystem] || file[:platform]).present? }
+        update_column(:dependency_job_id, nil)
+        return :malformed
+      end
+      changed = usage_updated_at.nil?
+      parsed = manifests.select { |file| file[:success] != false && file[:dependencies].is_a?(Array) }
+      changed = sync_manifests(parsed) || changed
+      changed = delete_old_manifests(manifests).to_i.positive? || changed
+      now = Time.current
+      attributes = {dependency_job_id: nil}
+      attributes[:dependencies_parsed_at] = now if parsed.size == manifests.size
+      attributes[:usage_updated_at] = now if changed
+      update!(attributes)
+      return :failed if parsed.size != manifests.size
+      :complete
+    else
+      job_id = json.fetch("id")
+      if metadata_push
+        update_columns(dependency_job_id: job_id, metadata: metadata.merge('pending_metadata_push' => metadata_push))
+      elsif dependency_job_id != job_id
+        update_column(:dependency_job_id, job_id)
+      end
+      :pending
+    end
   end
 
   def enqueue_usage_update
@@ -555,7 +563,7 @@ class Repository < ApplicationRecord
         metadata_push = pushed_at.iso8601(6) if !force && !dependency_job_id && archive_metadata?
         result = parse_dependencies_for_sync(metadata_push: metadata_push)
       end
-      update_metadata_files unless result == :metadata_queued
+      return if result != :metadata_queued && update_metadata_files == :superseded
       if force || !host.kind.casecmp?('github')
         download_tags
       elsif tags_last_synced_at.nil? || tags_last_synced_at <= GithubTagChecks::INTERVAL.ago
@@ -691,40 +699,53 @@ class Repository < ApplicationRecord
   end
 
   def update_metadata_files(paths = nil)
+    expected_push = pushed_at
+    pending_push = metadata['pending_metadata_push']
+    tree_check = {}
     metadata_files = fetch_metadata_files_list(paths) do |files, truncated|
       if truncated == false
-        metadata['has_gitattributes'] = has_attributes_file?(files)
-        metadata['gitattributes_checked_at'] = Time.current.utc.iso8601
+        tree_check['has_gitattributes'] = has_attributes_file?(files)
+        tree_check['gitattributes_checked_at'] = Time.current.utc.iso8601
       else
-        metadata.delete('has_gitattributes')
-        metadata.delete('gitattributes_checked_at')
+        tree_check = nil
       end
     end
-    return if metadata_files.nil?
-    metadata.delete('pending_metadata_push')
-    previous_metadata = metadata.deep_stringify_keys
-    metadata["files"] = metadata_files
-    save
-    parse_funding
-    ping_packages_async if metadata.deep_stringify_keys != previous_metadata
+    return unless metadata_files || tree_check.nil?
+
+    funding = fetch_funding(metadata_files[:funding]) if metadata_files
+    with_lock do
+      next :superseded unless pushed_at == expected_push
+
+      if tree_check
+        metadata.merge!(tree_check)
+      else
+        metadata.except!('has_gitattributes', 'gitattributes_checked_at')
+      end
+      if metadata_files
+        metadata.delete('pending_metadata_push') if metadata['pending_metadata_push'] == pending_push
+        previous_metadata = metadata.deep_stringify_keys
+        metadata['files'] = metadata_files
+        metadata.merge!(funding) if funding
+      end
+      save!
+      ping_packages_async if metadata_files && metadata.deep_stringify_keys != previous_metadata
+    end
   end
 
-  def parse_funding
-    if related_dot_github_repo.present? && related_dot_github_repo.metadata["funding"].present?
-      metadata["funding"] = related_dot_github_repo.metadata["funding"]
+  def fetch_funding(path)
+    inherited = related_dot_github_repo&.metadata&.dig('funding')
+    return { 'funding' => inherited } if inherited.present?
+    return if path.blank?
+
+    file = get_file_contents(path)
+    return if file.blank?
+
+    funding = if path.end_with?('.json')
+      transform_funding_json(Oj.load(file[:content]))
     else
-      return if metadata["files"].blank?
-      return if metadata["files"]["funding"].blank?
-      file = get_file_contents(metadata["files"]["funding"])
-      return if file.blank?
-      if metadata["files"]["funding"].end_with?('.json')
-        funding_json = Oj.load(file[:content])
-        metadata["funding"] = transform_funding_json(funding_json)
-      else
-        metadata["funding"] = YAML.load(file[:content])
-      end
+      YAML.load(file[:content])
     end
-    save
+    { 'funding' => funding }
   rescue
     nil # invalid yaml or json
   end

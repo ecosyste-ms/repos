@@ -97,6 +97,25 @@ class DependencyPollingTest < ActiveSupport::TestCase
     repo.reload
   end
 
+  test 'a failed metadata enqueue leaves the Parser job available to the retry' do
+    repo = pending_metadata_repo
+    stub_request(:get, "#{PARSER_DOMAIN}/api/v1/jobs/original")
+      .to_return(body: { status: 'complete', url: repo.download_url, results: {
+        manifests: [], metadata_paths: ['README.md']
+      } }.to_json)
+    poll = ParseDependenciesWorker.jobs.sole.deep_dup
+    UpdateMetadataFilesWorker.stubs(:perform_async).raises(RedisClient::ConnectionError)
+    assert_raises(RedisClient::ConnectionError) { ParseDependenciesWorker.perform_one }
+    assert_equal 'original', repo.reload.dependency_job_id
+
+    UpdateMetadataFilesWorker.unstub(:perform_async)
+    ParseDependenciesWorker.process_job(poll)
+    assert_nil repo.reload.dependency_job_id
+    UpdateMetadataFilesWorker.perform_one
+    assert_equal 'README.md', repo.reload.metadata.dig('files', 'readme')
+    refute repo.metadata.key?('pending_metadata_push')
+  end
+
   test 'a replacement after a 404 still refreshes metadata' do
     repo = pending_metadata_repo
     Repository.any_instance.stubs(:sync)

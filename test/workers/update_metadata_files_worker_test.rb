@@ -50,6 +50,36 @@ class UpdateMetadataFilesWorkerTest < ActiveSupport::TestCase
     assert_equal 'README.md', repository.reload.metadata.dig('files', 'readme')
   end
 
+  test 'a newer push during a tree lookup keeps its pending metadata refresh' do
+    repo = create(:github_repository, default_branch: 'main', pushed_at: 1.day.ago)
+    Hosts::Github.any_instance.stubs(:fetch_random_token).returns(nil)
+    push = Time.current
+    stub_request(:get, "https://api.github.com/repos/#{repo.full_name}/git/trees/main?recursive=true")
+      .to_return do
+        repo.update_columns(pushed_at: push, metadata: { 'pending_metadata_push' => push.iso8601(6) })
+        { headers: { 'Content-Type' => 'application/json' },
+          body: { truncated: false, tree: [{ type: 'blob', path: 'old.md' }] }.to_json }
+      end
+
+    UpdateMetadataFilesWorker.new.perform(repo.id, nil, repo.pushed_at.iso8601(6))
+
+    assert_equal push.iso8601(6), repo.reload.metadata['pending_metadata_push']
+    refute repo.metadata.key?('files')
+  end
+
+  test 'a truncated tree without blobs invalidates the previous check and keeps known files' do
+    repo = create(:github_repository, default_branch: 'main', metadata: {
+      has_gitattributes: false, gitattributes_checked_at: Time.current.iso8601, files: { readme: 'README.md' }
+    })
+    Hosts::Github.any_instance.stubs(:fetch_random_token).returns(nil)
+    stub_request(:get, "https://api.github.com/repos/#{repo.full_name}/git/trees/main?recursive=true")
+      .to_return(headers: { 'Content-Type' => 'application/json' }, body: { truncated: true, tree: [] }.to_json)
+
+    UpdateMetadataFilesWorker.new.perform(repo.id)
+
+    assert_equal({ 'files' => { 'readme' => 'README.md' } }, repo.reload.metadata)
+  end
+
   test 'a truncated tree cannot confirm absence of attributes' do
     repository = create(:github_repository, default_branch: 'main', metadata: { has_gitattributes: false })
     Hosts::Github.any_instance.stubs(:fetch_random_token).returns(nil)
