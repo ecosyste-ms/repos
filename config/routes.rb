@@ -7,6 +7,10 @@ Sidekiq::Web.use Rack::Auth::Basic do |username, password|
 end if Rails.env.production?
 
 Rails.application.routes.draw do
+  namespace :internal do
+    resources :github_trees, only: :show, constraints: { id: /[0-9]+/ }
+  end
+
   mount Rswag::Ui::Engine => '/docs'
   mount Rswag::Api::Engine => '/docs'
   

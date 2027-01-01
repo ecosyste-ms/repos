@@ -375,7 +375,14 @@ class Repository < ApplicationRecord
       return :deferred unless recovery == :ready
       response = nil
     end
-    response ||= connection.post("/api/v1/jobs?url=#{CGI.escape(download_url)}")
+    response ||= connection.post("/api/v1/jobs?url=#{CGI.escape(download_url)}") do |request|
+      secret = ENV["PARSER_TREE_SECRET"].presence
+      if secret && host.kind.casecmp?("github") && !private? && status != "Removed"
+        timestamp = Time.now.to_i
+        signature = OpenSSL::HMAC.hexdigest("SHA256", secret, "job:#{id}:#{timestamp}:#{download_url}")
+        request.headers["X-Repository-Tree"] = "#{id}:#{timestamp}:#{signature}"
+      end
+    end
 
     if [408, 429].include?(response.status) || response.status >= 500
       raise Faraday::ServerError, "Parser returned HTTP #{response.status}"
