@@ -2,6 +2,10 @@ require 'net/http'
 require 'zlib'
 
 class GithubEventArchive
+  MAX_DOWNLOAD_BYTES = 512.megabytes
+  MAX_INFLATED_BYTES = 4.gigabytes
+  MAX_EVENT_BYTES = 8.megabytes
+
   def self.download(uri)
     return enum_for(__method__, uri) unless block_given?
 
@@ -10,6 +14,7 @@ class GithubEventArchive
         response.value
         raise "Unexpected archive status #{response.code}" unless response.is_a?(Net::HTTPOK)
 
+        response.response_byte_limit = MAX_DOWNLOAD_BYTES
         inflate(response.enum_for(:read_body)) { |event| yield event }
       end
     end
@@ -18,9 +23,12 @@ class GithubEventArchive
   def self.from_file(io)
     return enum_for(__method__, io) unless block_given?
 
-    Zlib::GzipReader.wrap(io) do |gzip|
-      gzip.each_line { |line| yield parse_line(line) }
+    chunks = Enumerator.new do |stream|
+      while (chunk = io.read(64.kilobytes))
+        stream << chunk
+      end
     end
+    inflate(chunks) { |event| yield event }
   end
 
   def self.parse_line(line)
@@ -32,10 +40,18 @@ class GithubEventArchive
 
   def self.inflate(chunks)
     gzip = Zlib::Inflate.new(Zlib::MAX_WBITS + 16)
+    remaining = MAX_INFLATED_BYTES
     line = ''.b
     chunks.each do |chunk|
+      raise Zlib::DataError, 'Trailing archive data' if gzip.finished? && !chunk.empty?
+
       gzip.inflate(chunk) do |data|
+        remaining -= data.bytesize
+        raise RemoteResponseLimit::Exceeded, 'Archive exceeds byte limit' if remaining.negative?
+
         data.each_line do |part|
+          raise RemoteResponseLimit::Exceeded, 'Event exceeds byte limit' if line.bytesize + part.bytesize > MAX_EVENT_BYTES
+
           line << part
           next unless line.end_with?("\n")
 

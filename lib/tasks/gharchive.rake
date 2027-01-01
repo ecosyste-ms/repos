@@ -120,38 +120,26 @@ namespace :gharchive do
     
     puts "Downloading #{url}..."
     uri = URI(url)
-    response = Net::HTTP.get_response(uri)
-    
-    if response.code != '200'
-      puts "Failed to download: #{response.code}"
-      exit 1
-    end
-    
-    gz = Zlib::GzipReader.new(StringIO.new(response.body))
     event_samples = {}
-    
-    gz.each_line.with_index do |line, index|
-      begin
-        event = JSON.parse(line)
-        type = event['type']
-        
-        # Collect one sample of each relevant event type
-        if %w[PushEvent ReleaseEvent ForkEvent CreateEvent WatchEvent].include?(type) && !event_samples[type]
-          event_samples[type] = event
-          
-          puts "\n#{'='*60}"
-          puts "#{type} (line #{index + 1})"
-          puts "#{'='*60}"
-          puts JSON.pretty_generate(event)
-          
-          # Stop after we have all event types
-          if event_samples.size == 5
-            puts "\n\nCollected all event types!"
-            break
-          end
+    GithubEventArchive.download(uri).with_index do |event, index|
+      next unless event
+
+      type = event['type']
+
+      # Collect one sample of each relevant event type
+      if %w[PushEvent ReleaseEvent ForkEvent CreateEvent WatchEvent].include?(type) && !event_samples[type]
+        event_samples[type] = event
+
+        puts "\n#{'='*60}"
+        puts "#{type} (line #{index + 1})"
+        puts "#{'='*60}"
+        puts JSON.pretty_generate(event)
+
+        # Stop after we have all event types
+        if event_samples.size == 5
+          puts "\n\nCollected all event types!"
+          break
         end
-      rescue JSON::ParserError => e
-        # Skip malformed lines
       end
     end
     
