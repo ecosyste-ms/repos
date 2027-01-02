@@ -213,7 +213,7 @@ module Hosts
 
     def download_tags(repository, &)
       tags, complete, status = fetch_tags(repository, &)
-      skip_releases = status == :no_releases && !repository.releases.exists?
+      skip_releases = status == :unchanged_releases || (status == :no_releases && !repository.releases.exists?)
       return :no_releases if skip_releases && tags.blank?
       return complete if tags.blank?
 
@@ -269,7 +269,7 @@ module Hosts
     end
 
     def download_releases(repository)
-      releases, complete = fetch_releases(repository)
+      releases, complete, signal = fetch_releases(repository)
       return :failed if releases.empty? && !complete
 
       # Get existing release UUIDs in one query
@@ -337,6 +337,7 @@ module Hosts
         removed_releases.delete_all
       end
 
+      GithubReleaseSignal.store(repository, complete ? signal : nil)
       nil
     rescue *IGNORABLE_EXCEPTIONS, Octokit::NotFound, Octokit::RepositoryUnavailable, Octokit::UnavailableForLegalReasons
       :failed
@@ -374,7 +375,7 @@ module Hosts
           last_synced_at: Time.now
         }
       end
-      [mapped, complete]
+      [mapped, complete, GithubReleaseSignal.from_rest(releases)]
     rescue *IGNORABLE_EXCEPTIONS, Octokit::NotFound, Octokit::UnprocessableEntity, Octokit::RepositoryUnavailable, Octokit::UnavailableForLegalReasons
       [[], false]
     end
@@ -482,7 +483,7 @@ module Hosts
       tags = []
       cursor = nil
       valid = true
-      no_releases = false
+      releases = nil
       max_pages.times do
         res = if cursor
           fetch_tags_graphql(repository, cursor)
@@ -491,7 +492,7 @@ module Hosts
         else
           fetch_tags_graphql(repository)
         end
-        no_releases = res&.dig(:data, :repository, :releases, :totalCount) == 0 unless cursor
+        releases = res&.dig(:data, :repository, :releases) unless cursor
         refs = res&.dig(:data, :repository, :refs)
         return [nil, false] if !refs && cursor.nil?
         return [tags, false] unless refs && refs[:nodes].is_a?(Array)
@@ -502,7 +503,8 @@ module Hosts
         info = refs[:pageInfo] || {}
         if info[:hasNextPage] == false
           return [tags, false] unless valid
-          return [tags, true, :no_releases] if no_releases
+          return [tags, true, :no_releases] if releases&.dig(:totalCount) == 0
+          return [tags, true, :unchanged_releases] if GithubReleaseSignal.unchanged?(repository, releases)
 
           return [tags, true]
         end
@@ -557,7 +559,7 @@ module Hosts
     def tag_field(repository, cursor = nil)
       <<~GRAPHQL
           repository(owner: #{repository.owner.to_json}, name: #{repository.project_name.to_json}) {
-            #{'releases(first: 1) { totalCount }' unless cursor}
+            #{'releases(first: 1, orderBy: {field: CREATED_AT, direction: DESC}) { totalCount nodes { databaseId publishedAt updatedAt } }' unless cursor}
             refs(
               refPrefix: "refs/tags/"
               orderBy: {field: TAG_COMMIT_DATE, direction: DESC}
