@@ -572,7 +572,11 @@ class Repository < ApplicationRecord
       end
       return if result != :metadata_queued && update_metadata_files == :superseded
       if force || !host.kind.casecmp?('github')
-        download_tags
+        begin
+          download_tags
+        rescue Hosts::Gitlab::TagChallenge
+          download_tags_async
+        end
       elsif tags_last_synced_at.nil? || tags_last_synced_at <= GithubTagChecks::INTERVAL.ago
         GithubTagChecks.enqueue(id)
       end
