@@ -25,6 +25,7 @@ production:
     - Gitlab::Error::TooManyRequests
     - GitlabRateLimit::TooManyRequests
     - GitlabRateLimit::Deferred
+    - Hosts::Gitlab::TagChallenge
     - Gitlab::Error::ServiceUnavailable
     - Faraday::FollowRedirects::RedirectLimitReached
     - Octokit::Unauthorized
