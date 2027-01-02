@@ -402,6 +402,35 @@ class DownloadGithubTagsWorkerTest < ActiveSupport::TestCase
     assert_equal [[repos.second.id]], DownloadTagsWorker.jobs.pluck('args')
   end
 
+  test 'empty and HTML GitHub responses leave tag checks due without splitting the batch' do
+    repo = project
+    stub_request(:post, @endpoint).to_return(body: '').then.to_return(body: '<!DOCTYPE html><html>Bad gateway</html>')
+    Appsignal.expects(:increment_counter).with('github_tags_upstream_error', 1, reason: 'empty').once
+    Appsignal.expects(:increment_counter).with('github_tags_upstream_error', 1, reason: 'html').once
+    assert_raises(Hosts::Github::InvalidTagResponse) { DownloadGithubTagsWorker.new.perform([repo.id]) }
+    assert_raises(Hosts::Github::InvalidTagResponse) { DownloadTagsWorker.new.perform(repo.id) }
+    assert_nil repo.reload.tags_last_synced_at
+    assert_empty DownloadTagsWorker.jobs
+  end
+
+  test 'malformed JSON from the tag query still surfaces' do
+    repo = project
+    stub_request(:post, @endpoint).to_return(body: '{"data":')
+    assert_raises(JSON::ParserError) { DownloadTagsWorker.new.perform(repo.id) }
+  end
+
+  test 'individual release downloads defer on GitHub rate limits' do
+    repo = project
+    data = { repository: page.merge(releases: { totalCount: 1 }) }
+    stub_request(:post, @endpoint).to_return(headers: @json, body: { data: data }.to_json)
+    stub_request(:get, "https://api.github.com/repos/#{repo.full_name}/releases")
+      .with(query: { per_page: '100' }).to_return(status: 429, headers: { 'Retry-After' => '87' })
+    Appsignal.expects(:increment_counter).with('github_tags_upstream_error', 1, reason: 'rate_limited').once
+    error = assert_raises(GithubRateLimitUnavailable) { DownloadTagsWorker.new.perform(repo.id) }
+    assert_equal 87, error.retry_after
+    assert_nil repo.reload.tags_last_synced_at
+  end
+
   def project(**attrs)
     create(:repository, host: @github, private: false, last_synced_at: Time.current, **attrs)
   end

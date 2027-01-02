@@ -1,5 +1,7 @@
 module Hosts
   class Github < Base
+    class InvalidTagResponse < StandardError; end
+
     TAG_BATCH_SIZE = 10
     REPOSITORY_ACCEPT = "application/vnd.github.drax-preview+json,application/vnd.github.mercy-preview+json"
     IGNORABLE_EXCEPTIONS = [
@@ -378,6 +380,10 @@ module Hosts
       [mapped, complete, GithubReleaseSignal.from_rest(releases)]
     rescue *IGNORABLE_EXCEPTIONS, Octokit::NotFound, Octokit::UnprocessableEntity, Octokit::RepositoryUnavailable, Octokit::UnavailableForLegalReasons
       [[], false]
+    rescue Octokit::Error => error
+      raise unless tag_rate_limited?(error)
+
+      defer_tag_request(error.response_headers)
     end
 
     def load_owner_repos_names(owner, max_pages: 10, include_forks: true)
@@ -531,18 +537,18 @@ module Hosts
         else
           begin
             repo.download_tags { { data: { repository: page } } }
-          rescue Octokit::Error, Faraday::Error => e
+          rescue Octokit::Error, Faraday::Error
             raise unless isolate_errors
-            raise if e.is_a?(Octokit::Error) && tag_rate_limited?(e)
 
             yield repo
           end
         end
       end
-    rescue Octokit::Error => e
-      raise unless tag_rate_limited?(e)
+    end
 
-      raise GithubRateLimitUnavailable.new(GithubTokenPool.new.retry_after(e.response_headers))
+    def defer_tag_request(headers)
+      Appsignal.increment_counter('github_tags_upstream_error', 1, reason: 'rate_limited')
+      raise GithubRateLimitUnavailable.new(GithubTokenPool.new.retry_after(headers))
     end
 
     def tag_rate_limited?(error)
@@ -604,11 +610,20 @@ module Hosts
 
     def tag_query(query)
       response = api_client.agent.call(:post, "/graphql", { query: query }.to_json)
+      if response.body.blank? || response.body.match?(/\A\s*(?:<!doctype html|<html\b)/i)
+        reason = response.body.blank? ? 'empty' : 'html'
+        Appsignal.increment_counter('github_tags_upstream_error', 1, reason: reason)
+        raise InvalidTagResponse, "GitHub tag query returned #{reason} content"
+      end
       result = JSON.parse(response.body, symbolize_names: true)
       if result[:errors]&.any? { |error| error[:type] == 'RATE_LIMITED' }
-        raise GithubRateLimitUnavailable.new(GithubTokenPool.new.retry_after(response.headers))
+        defer_tag_request(response.headers)
       end
       result
+    rescue Octokit::Error => error
+      raise unless tag_rate_limited?(error)
+
+      defer_tag_request(error.response_headers)
     end
 
     def map_tags(nodes)

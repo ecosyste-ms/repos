@@ -29,4 +29,6 @@ production:
     - Faraday::FollowRedirects::RedirectLimitReached
     - Octokit::Unauthorized
     - GithubRateLimitUnavailable
+    - Hosts::Github::InvalidTagResponse
+    - Repository::ParserBadGateway
     - ActionController::BadRequest
