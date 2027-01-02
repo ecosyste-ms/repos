@@ -67,6 +67,46 @@ class Hosts::GitlabTest < ActiveSupport::TestCase
       assert_nil @host.host_instance.fetch_owner('someone')
     end
 
+    should 'keep tags with out-of-range commit dates without losing subsequent tags' do
+      repo = create(:repository, host: @host, full_name: 'group/project')
+      tags = [
+        { name: 'invalid-date', commit: { id: 'abc', committed_date: '292277024627-12-06T15:30:07.000Z' } },
+        { name: 'normal', commit: { id: 'def', committed_date: '2026-12-06T15:30:07.000Z' } }
+      ]
+      stub_request(:get, 'https://gitlab.example.org/api/v4/projects/group%2Fproject/repository/tags?search=&per_page=100&page=1')
+        .to_return(headers: @json, body: tags.to_json)
+
+      DownloadTagsWorker.new.perform(repo.id)
+
+      assert_nil repo.tags.find_by!(sha: 'abc').published_at
+      assert_equal Time.utc(2026, 12, 6, 15, 30, 7), repo.tags.find_by!(sha: 'def').published_at
+      assert repo.reload.tags_last_synced_at
+    end
+
+    should 'keep a redirected HTML challenge due for retry' do
+      repo = create(:repository, host: @host, full_name: 'group/project')
+      stub_request(:get, 'https://gitlab.example.org/api/v4/projects/group%2Fproject/repository/tags?search=&per_page=100&page=1')
+        .to_return(status: 302, headers: { 'Location' => 'https://gitlab.example.org/challenge' })
+      stub_request(:get, 'https://gitlab.example.org/challenge')
+        .to_return(headers: { 'Content-Type' => 'text/html' }, body: '<!doctype html><title>One moment...</title>')
+
+      assert_raises(Hosts::Gitlab::TagChallenge) { DownloadTagsWorker.new.perform(repo.id) }
+      assert_nil repo.reload.tags_last_synced_at
+    end
+
+    should 'keep imported tags and retry when the next page returns an HTML challenge' do
+      repo = create(:repository, host: @host, full_name: 'group/project')
+      url = 'https://gitlab.example.org/api/v4/projects/group%2Fproject/repository/tags?search=&per_page=100'
+      tags = 100.times.map { |i| { name: "v#{i}", commit: { id: "sha#{i}" } } }
+      stub_request(:get, "#{url}&page=1").to_return(headers: @json, body: tags.to_json)
+      stub_request(:get, "#{url}&page=2").to_return(status: 403, body: '<html><title>One moment...</title>')
+      Appsignal.expects(:increment_counter).with('gitlab_tag_challenge', 1).once
+
+      assert_raises(Hosts::Gitlab::TagChallenge) { DownloadTagsWorker.new.perform(repo.id) }
+      assert_equal 100, repo.tags.count
+      assert_nil repo.reload.tags_last_synced_at
+    end
+
     should 'skip tags for a missing project' do
       repository = create(:repository, host: @host, full_name: 'group/gone')
       stub_request(:get, 'https://gitlab.example.org/api/v4/projects/group%2Fgone/repository/tags?search=&per_page=100&page=1')

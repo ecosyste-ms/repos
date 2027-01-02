@@ -165,6 +165,23 @@ class SyncExtraDetailsWorkerTest < ActiveSupport::TestCase
     SyncExtraDetailsWorker.new.perform(repo.id)
   end
 
+  test 'a GitLab challenge retries only the tag import' do
+    repo = create(:gitlab_repository, files_changed: true, pushed_at: 1.hour.ago,
+                  dependencies_parsed_at: Time.current, tags_last_synced_at: nil)
+    Hosts::Gitlab.any_instance.stubs(:get_file_list).returns([])
+    Hosts::Gitlab.any_instance.stubs(:api_token).returns(nil)
+    stub_request(:get, "#{repo.host.url}/api/v4/projects/#{CGI.escape(repo.full_name)}/repository/tags?search=&per_page=100&page=1")
+      .to_return(status: 503, body: '<html><title>One moment...</title>')
+    Scorecard.stubs(:sync_enabled?).returns(true)
+    SyncScorecardWorker.expects(:perform_async).with(repo.id)
+
+    SyncExtraDetailsWorker.new.perform(repo.id)
+
+    assert_equal [repo.id], DownloadTagsWorker.jobs.sole['args']
+    refute repo.reload.files_changed?
+    assert_nil repo.tags_last_synced_at
+  end
+
   test 'a forced sync checks tags even after a recent check' do
     @repo.sync_extra_details(force: true)
     assert_requested @tags, times: 1

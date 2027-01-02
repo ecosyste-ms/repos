@@ -1,5 +1,7 @@
 module Hosts
   class Gitlab < Base
+    class TagChallenge < StandardError; end
+
     class GitlabAnonClient
       def initialize(endpoint:)
         Rails.logger.debug("Gitlab: Using anonymous client for endpoint #{endpoint}")
@@ -17,6 +19,7 @@ module Hosts
 
       def get_json(url, **options)
         response = GitlabRateLimit.new(@endpoint).request { faraday_client.get(url) }
+        yield response if block_given?
         return nil unless response.success?
         JSON.parse(response.body, **options)
       end
@@ -30,7 +33,13 @@ module Hosts
         loop do
           url = "#{@endpoint}/projects/#{CGI.escape(id_or_full_name.to_s)}/repository/tags?search=&per_page=#{per_page}&page=#{page}"
           Rails.logger.debug("Gitlab: Fetching tags from URL: #{url}")
-          tags = get_json(url, object_class: OpenStruct)
+          tags = get_json(url, object_class: OpenStruct) do |response|
+            next unless response.success? || [403, 503].include?(response.status)
+            if response.body.to_s.match?(/\A\s*(?:<!doctype html|<html\b)/i)
+              Appsignal.increment_counter('gitlab_tag_challenge', 1)
+              raise TagChallenge, 'GitLab returned HTML instead of tags'
+            end
+          end
           return if tags.nil?
           Rails.logger.debug("Gitlab: Fetched #{tags.count} tags")
           tags.each do |tag|
@@ -190,12 +199,15 @@ module Hosts
       remote_tags.each do |tag|
         next if existing_tag_names.include?(tag.name)
         next if tag.commit.nil?
-        repository.tags.create({
+        record = repository.tags.build(
           name: tag.name,
           kind: "tag",
           sha: tag.commit.id,
           published_at: tag.commit.committed_date
-        })
+        )
+        # GitLab can return commit dates beyond PostgreSQL's timestamp range.
+        record.published_at = nil if record.published_at && !record.published_at.year.between?(-4712, 294276)
+        record.save
       end
       repository.update_columns(tags_count: repository.tags.count)
     rescue *IGNORABLE_EXCEPTIONS
