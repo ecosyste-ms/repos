@@ -1,4 +1,5 @@
 require Rails.root.join("app/services/github_token_pool")
+require Rails.root.join("app/services/codeberg_rate_limit_middleware")
 
 Faraday.default_adapter = :net_http_persistent
 Faraday.default_connection_options = {

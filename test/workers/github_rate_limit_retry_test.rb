@@ -21,6 +21,14 @@ class GithubRateLimitRetryTest < ActiveSupport::TestCase
     REDIS.del("gitlab_rate_limit:test:gitlab.com", "gitlab_rate_limit:test:gitlab.com:requests")
   end
 
+  should 'delay a Codeberg 429 by retry_after plus jitter' do
+    exception = CodebergRateLimitUnavailable.new(50)
+
+    delay = SyncRepositoryWorker.sidekiq_retry_in_block.call(0, exception)
+
+    assert_includes 50...(50 + GithubRateLimitRetry::JITTER), delay
+  end
+
   should 'fall back to default backoff for other errors' do
     assert_nil SyncRepositoryWorker.sidekiq_retry_in_block.call(0, StandardError.new)
   end
