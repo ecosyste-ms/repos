@@ -323,6 +323,14 @@ class DependencyPollingTest < ActiveSupport::TestCase
     assert_nil record.reload.dependency_job_id
   end
 
+  test 'a Parser 502 retries the same pending job and counts the gateway failure' do
+    repo = create(:github_repository, dependency_job_id: 'pending')
+    stub_request(:get, "#{PARSER_DOMAIN}/api/v1/jobs/pending").to_return(status: 502)
+    Appsignal.expects(:increment_counter).with('parser_bad_gateway', 1).once
+    assert_raises(Repository::ParserBadGateway) { ParseDependenciesWorker.new.perform(repo.id) }
+    assert_equal 'pending', repo.reload.dependency_job_id
+  end
+
   test 'a transient submission or poll failure retries without recording a successful parse' do
     record = create(:github_repository, dependencies_parsed_at: 1.month.ago)
     before = record.reload.dependencies_parsed_at

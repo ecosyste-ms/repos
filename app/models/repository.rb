@@ -1,6 +1,8 @@
 class Repository < ApplicationRecord
   include EcosystemApiClient
 
+  class ParserBadGateway < Faraday::ServerError; end
+
   GITLAB_PENDING_KEY = "repositories:#{Rails.env}:inactive_gitlab"
   INACTIVE_SYNC_BATCH_SIZE = 3_000
   INACTIVE_SYNC_CURSOR_KEY = 'repositories:inactive_sync_cursor'
@@ -384,6 +386,10 @@ class Repository < ApplicationRecord
       end
     end
 
+    if response.status == 502
+      Appsignal.increment_counter('parser_bad_gateway', 1)
+      raise ParserBadGateway, "Parser returned HTTP 502"
+    end
     if [408, 429].include?(response.status) || response.status >= 500
       raise Faraday::ServerError, "Parser returned HTTP #{response.status}"
     end
