@@ -67,6 +67,23 @@ class GithubReleaseSignalTest < ActiveSupport::TestCase
     assert_requested @rest, times: 4
   end
 
+  test 'a matching signal cannot hide missing or replaced releases after an overlapping sync' do
+    older = @release.merge(id: 41, tag_name: 'v0', created_at: '2026-11-01T00:00:00Z')
+    @page[:releases][:totalCount] = 2
+    stub_request(:get, "https://api.github.com/repos/#{@repo.full_name}/releases")
+      .with(query: { per_page: '100' }).to_return(headers: @headers, body: [@release, older].to_json)
+    check_tags
+    @repo.releases.where(uuid: '42').delete_all
+    check_tags
+    assert_equal %w[41 42], @repo.releases.order(:uuid).pluck(:uuid)
+
+    @repo.releases.where(uuid: '41').update_all(uuid: '40')
+    check_tags
+    assert_equal %w[41 42], @repo.releases.order(:uuid).pluck(:uuid)
+    check_tags
+    assert_requested @rest, times: 3
+  end
+
   test 'a capped REST response cannot suppress the next download' do
     url = "https://api.github.com/repos/#{@repo.full_name}/releases?per_page=100"
     stub_request(:get, url).to_return(headers: @headers.merge('Link' => %(<#{url}>; rel="next")), body: [@release].to_json)

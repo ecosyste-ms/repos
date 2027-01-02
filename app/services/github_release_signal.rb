@@ -1,3 +1,5 @@
+require 'digest'
+
 class GithubReleaseSignal
   def self.key(repository)
     "github:releases:#{repository.id}:#{repository.uuid}"
@@ -9,7 +11,12 @@ class GithubReleaseSignal
     newest = releases.max_by(&:created_at)
     return unless newest.id && newest.published_at && newest.updated_at
 
-    [releases.size, newest.id, newest.published_at.utc.iso8601, newest.updated_at.utc.iso8601]
+    signal = [releases.size, newest.id, newest.published_at.utc.iso8601, newest.updated_at.utc.iso8601]
+    [signal, ids_digest(releases.map(&:id))]
+  end
+
+  def self.ids_digest(ids)
+    Digest::SHA256.hexdigest(ids.map(&:to_s).sort.join(','))
   end
 
   def self.unchanged?(repository, releases)
@@ -17,7 +24,14 @@ class GithubReleaseSignal
     return false unless node && releases[:totalCount].is_a?(Integer) && releases[:totalCount].positive?
 
     signal = [releases[:totalCount], node[:databaseId], node[:publishedAt], node[:updatedAt]]
-    signal.all?(&:present?) && Rails.cache.read(key(repository)) == signal
+    return false unless signal.all?(&:present?)
+
+    cached_signal, digest = Rails.cache.read(key(repository))
+    return false unless cached_signal == signal
+
+    # An overlapping sync can delete releases after the REST response was imported.
+    ids = repository.releases.limit(releases[:totalCount] + 1).pluck(:uuid)
+    ids_digest(ids) == digest
   rescue StandardError
     false
   end
