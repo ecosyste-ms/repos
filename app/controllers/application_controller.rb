@@ -10,7 +10,11 @@ class ApplicationController < ActionController::Base
   }
 
   def set_locale
-    I18n.locale = http_accept_language.compatible_language_from(I18n.available_locales)
+    I18n.locale = if ENV['DISABLE_TRANSLATIONS'] == 'true'
+      I18n.default_locale
+    else
+      http_accept_language.compatible_language_from(I18n.available_locales)
+    end
   end
 
   def set_cache_headers
